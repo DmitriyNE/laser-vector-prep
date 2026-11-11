@@ -94,6 +94,11 @@ pub struct PassPaths<'a> {
 
 /// Largest raster the footprint model will allocate (cells); the cell size grows past it.
 const MAX_CELLS: usize = 4_000_000;
+/// Most cells along either side of the raster, which bounds the cells a jump's footprint
+/// crosses: a square raster reaches `MAX_CELLS` first, while a drawing far longer than it is
+/// wide (a stray entity metres away) would otherwise get a strip a million cells long that
+/// every long jump's probe walks.
+const MAX_SIDE: usize = 4096;
 /// Nearest-neighbour candidates kept per path for local moves.
 const NEIGHBOURS: usize = 8;
 
@@ -375,7 +380,7 @@ impl Raster {
         let mut cell = cell_mm.max(1e-4);
         let mut width = (b.width() / cell).ceil() as usize + 1;
         let mut height = (b.height() / cell).ceil() as usize + 1;
-        while width * height > MAX_CELLS {
+        while width * height > MAX_CELLS || width.max(height) > MAX_SIDE {
             cell *= 2.0;
             width = (b.width() / cell).ceil() as usize + 1;
             height = (b.height() / cell).ceil() as usize + 1;
@@ -1858,6 +1863,30 @@ mod tests {
             (sq2 - 4.0 * sq).abs() < 1e-9,
             "squared coverage quadruples when two jumps stack"
         );
+    }
+
+    #[test]
+    fn a_long_thin_drawing_coarsens_the_raster_along_its_length() {
+        // A board and a trace 900 m off to one side: 4M cells would be a strip 562,500
+        // cells long and 7 high.
+        let bounds = BBox {
+            min: Point::new(0.0, 0.0),
+            max: Point::new(900_000.0, 10.0),
+        };
+        let r = Raster::new(bounds, 0.05, 0.02, None);
+        assert!(
+            r.width <= MAX_SIDE && r.height <= MAX_SIDE,
+            "{} x {}",
+            r.width,
+            r.height
+        );
+        assert!(r.cell >= 900_000.0 / MAX_SIDE as f64, "{}", r.cell);
+        // A square board, about 1800 cells a side, keeps its cell: the cell count binds first.
+        let square = BBox {
+            min: Point::new(0.0, 0.0),
+            max: Point::new(90.0, 90.0),
+        };
+        assert_eq!(Raster::new(square, 0.05, 0.02, None).cell, 0.05);
     }
 
     proptest::proptest! {

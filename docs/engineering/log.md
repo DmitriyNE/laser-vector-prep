@@ -3,6 +3,15 @@
 Newest entry first. Record what was done, what broke, and what was learned; decisions
 with lasting effect go to `decisions.md`.
 
+## 2026-11-11 — Nightly fuzz after DEF-29
+
+DEF-29 held: the nightly runs passed from 2026-11-06 on, except on 2026-11-08, when the
+pipeline target found a new slow input (DEF-30). A Gerber trace drawn 900 m off the board
+stretched the bleed-aware ordering's raster into a strip half a million cells long; 1.6 s
+of CPU natively on one thread, which the instrumented build on a two-core runner took past
+10 s. The raster's sides are capped now and the input, 2 ms, is replayed with the other
+fuzz regressions.
+
 ## 2026-11-11 — Shaded areas
 
 The owner noticed that an outline and an area looked the same in the preview: every
