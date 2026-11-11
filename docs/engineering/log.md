@@ -3,6 +3,14 @@
 Newest entry first. Record what was done, what broke, and what was learned; decisions
 with lasting effect go to `decisions.md`.
 
+## 2026-11-11 — Shaded areas
+
+The owner noticed that an outline and an area looked the same in the preview: every
+working layer was drawn as a grey stroke. Region and envelope layers are now shaded inside
+(grey, even-odd, so holes stay open) and linework stays a stroke, so a heal layer and the
+region read from it differ at a glance. Sources stay unshaded, since a layer decides what
+is an area.
+
 ## 2026-11-05 — Trajectory playback
 
 The owner wanted to watch the beam inside paths, not only step from path to path (D41).

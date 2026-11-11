@@ -60,6 +60,26 @@ type HealLvp = {
 const heal = (page: import("@playwright/test").Page) =>
   page.evaluate(() => JSON.parse(JSON.stringify((globalThis as unknown as { lvp: HealLvp }).lvp.evaluation)) as NonNullable<HealLvp["evaluation"]>);
 
+/** The share of the preview canvas's pixels that something painted. */
+const painted = (page: import("@playwright/test").Page) =>
+  page.locator(".preview > canvas:not(.minimap)").evaluate((c: HTMLCanvasElement) => {
+    const data = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) n++;
+    return n / (c.width * c.height);
+  });
+
+/** `painted` once two reads 100 ms apart agree, after the preview has redrawn. */
+async function settled(page: import("@playwright/test").Page) {
+  let last = -1;
+  for (;;) {
+    const now = await painted(page);
+    if (now === last) return now;
+    last = now;
+    await page.waitForTimeout(100);
+  }
+}
+
 async function evaluatedAfter(page: import("@playwright/test").Page, rev: number) {
   await page.waitForFunction(
     (r) => {
@@ -89,6 +109,14 @@ test("the heater's KiCad profile, drawn in pieces 9 nm apart, is healed into one
   expect(ev.passes.find((p) => p.id === "pass-cut")).toMatchObject({ paths: 1, closed: 1 });
   const row = page.locator(".layer").filter({ hasText: "Outline (healed)" });
   await expect(row).toContainText("heal · joins ends ≤ 1 µm");
+
+  // The cut region is shaded inside its outline; the heal layer, the same outline as linework, is not.
+  const eye = (title: RegExp) => page.locator(".layer > .row").filter({ has: page.locator(".title", { hasText: title }) }).locator(".eye");
+  await eye(/^Outline \(healed\)$/).click({ modifiers: ["Alt"] });
+  const outline = await settled(page);
+  await eye(/^Cut$/).click({ modifiers: ["Alt"] });
+  expect(await settled(page)).toBeGreaterThan(outline + 0.15);
+  await page.locator(".hud").getByRole("button", { name: /show all/ }).click();
 
   // Below the gaps the outline stays open: the cut names the gap and marks its loose ends.
   rev = ev.revision;

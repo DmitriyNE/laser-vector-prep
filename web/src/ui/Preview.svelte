@@ -141,7 +141,9 @@
       for (const l of ev.layers) {
         if (store.hiddenLayers.has(l.id)) continue;
         const p = await store.preview("layer", l.id);
-        if (p) next.push({ key: `layer:${l.id}`, preview: p, color: "rgba(60,60,60,0.9)", width: 1.5, dash: [] });
+        // Areas (regions, envelopes) are shaded, so they read apart from linework along the same outline.
+        const fill = l.kind === "linework" ? {} : { fill: "rgba(128,128,128,0.2)" };
+        if (p) next.push({ key: `layer:${l.id}`, preview: p, color: "rgba(60,60,60,0.9)", width: 1.5, dash: [], ...fill });
         // Loose ends: a region layer's keep it from closing (always shown); a heal layer's
         // may be meant to be open (shown while it is selected).
         if (l.looseEnds > 0) {
