@@ -4,7 +4,7 @@
 
 import { Graph, layout as dagreLayout } from "@dagrejs/dagre";
 import type { BindingSummary, EvaluationSummary, MatchRule, Operand, Profile, SourceSummary, WorkingLayer } from "../core/types.js";
-import { kindLabel, lineworkStats, opLabel, patternLabel, plural } from "./labels.js";
+import { kindLabel, layerReads, lineworkStats, opLabel, patternLabel, plural } from "./labels.js";
 
 /** Worst diagnostic of a node; `idle` when it has no result (not evaluated, or blocked). */
 export type Status = "ok" | "warning" | "error" | "idle";
@@ -80,7 +80,7 @@ export interface GraphNode {
  * ambiguous slot matches; `a` / `b`: an input of operand group A or B; `pass`: a layer's
  * pass; `group`: the output group a pass marks in.
  */
-export type EdgeKind = "map" | "candidate" | "a" | "b" | "pass" | "group";
+export type EdgeKind = "map" | "candidate" | "a" | "b" | "pivot" | "pass" | "group";
 
 export interface GraphEdge {
   id: string;
@@ -210,6 +210,12 @@ export function buildGraph(
         const from = operandNode(o);
         if (known.has(from.node)) edge(handle, from.node, from.handle, nodeId.layer(l.id), handle);
       }
+    }
+    // The transform's centre: drawn into group A, dashed, edited in the properties.
+    const pivot = l.transform?.pivot;
+    if (pivot) {
+      const from = operandNode(pivot);
+      if (known.has(from.node)) edge("pivot", from.node, from.handle, nodeId.layer(l.id), "a");
     }
     for (const p of l.passes) {
       const ps = evaluation?.passes.find((x) => x.id === p.id);
@@ -347,7 +353,7 @@ export function dependencies(profile: Profile, id: string): Set<string> {
   const seen = new Set<string>();
   const visit = (lid: string) => {
     const l = profile.workingLayers.find((x) => x.id === lid);
-    for (const o of [...(l?.inputs ?? []), ...(l?.operands ?? [])]) {
+    for (const o of l ? layerReads(l) : []) {
       if ("layer" in o && !seen.has(o.layer)) {
         seen.add(o.layer);
         visit(o.layer);
@@ -519,7 +525,7 @@ export function nodeRemoval(profile: Profile, data: NodeData): Removal | null {
     case "file":
       return { kind: "file", index: data.index };
     case "slot":
-      return profile.workingLayers.some((l) => [...l.inputs, ...l.operands].some((o) => "source" in o && o.source === data.id)) ? null : { kind: "slot", id: data.id };
+      return profile.workingLayers.some((l) => layerReads(l).some((o) => "source" in o && o.source === data.id)) ? null : { kind: "slot", id: data.id };
     case "group":
       return profile.workingLayers.some((l) => l.passes.some((p) => p.group === data.id)) ? null : { kind: "group", id: data.id };
     default:

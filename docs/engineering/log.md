@@ -3,6 +3,16 @@
 Newest entry first. Record what was done, what broke, and what was learned; decisions
 with lasting effect go to `decisions.md`.
 
+## 2026-11-26 — Transform layers
+
+Any working layer can now mirror, rotate, scale and move its result about the centre of a
+pivot slot or layer (D43, schema v5). The pivot joined inputs and operands in one
+`dependencies()` used by the evaluation order, the cache key and validation, and in
+`layerReads` on the page (cycle checks, slots in use, deleting a layer clears pivots on
+it). The current presets were saved as v4 profile fixtures before the bump, as the v3
+ones were for heal layers. A flattened ellipse loses about two thirds of its perimeter
+times the tolerance in area, which the shrink test allows for.
+
 ## 2026-11-26 — Import settings
 
 The owner could not change a DXF's units (D42). Each file now has import settings: units

@@ -39,6 +39,30 @@ impl Geometry {
             Geometry::Linework(l) => l.clone(),
         }
     }
+
+    pub fn bounds(&self) -> Option<crate::geom::BBox> {
+        match self {
+            Geometry::Region(r) => r.bounds(),
+            Geometry::Linework(l) => l
+                .iter()
+                .filter_map(crate::pline::bounds)
+                .reduce(|a, b| a.union(b)),
+        }
+    }
+
+    /// The geometry under `xf` (see [`crate::affine`]).
+    pub fn transformed(&self, xf: &crate::affine::Affine, tolerance_mm: f64) -> Geometry {
+        match self {
+            Geometry::Region(r) => {
+                Geometry::Region(crate::affine::transform_region(r, xf, tolerance_mm))
+            }
+            Geometry::Linework(l) => Geometry::Linework(
+                l.iter()
+                    .map(|p| crate::affine::transform_pline(p, xf, tolerance_mm))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]

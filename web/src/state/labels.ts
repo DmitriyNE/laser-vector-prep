@@ -1,6 +1,9 @@
 // Short labels for profile objects, shared by the layer list and the graph view.
 
-import type { MatchRule, Pass, WorkingLayer } from "../core/types.js";
+import type { LayerTransform, MatchRule, Operand, Pass, WorkingLayer } from "../core/types.js";
+
+/** Everything a layer reads: its inputs, its operands and its transform's pivot. */
+export const layerReads = (l: WorkingLayer): Operand[] => [...l.inputs, ...l.operands, ...(l.transform?.pivot ? [l.transform.pivot] : [])];
 
 export function patternLabel(p: Pass): string {
   const b = p.breaks;
@@ -59,9 +62,21 @@ export function lengthLabel(mm: number): string {
 }
 
 export function opLabel(l: WorkingLayer): string {
-  if (l.kind === "envelope") return envelopeLabel(l);
-  if (l.kind === "linework" && l.heal) return `joins ends ≤ ${lengthLabel(l.heal.toleranceMm)}`;
-  return l.op === "union" ? "union" : l.op === "intersection" ? "A ∩ B" : l.op === "subtraction" ? "A − B" : "A xor B";
+  const t = l.transform ? ` · ${transformLabel(l.transform)}` : "";
+  if (l.kind === "envelope") return envelopeLabel(l) + t;
+  if (l.kind === "linework" && l.heal) return `joins ends ≤ ${lengthLabel(l.heal.toleranceMm)}${t}`;
+  return (l.op === "union" ? "union" : l.op === "intersection" ? "A ∩ B" : l.op === "subtraction" ? "A − B" : "A xor B") + t;
+}
+
+/** What a transform does, briefly: "flip X 90° ×1.001/0.999 +100,0 mm". */
+export function transformLabel(t: LayerTransform): string {
+  const parts = [];
+  if (t.flipX) parts.push("flip X");
+  if (t.flipY) parts.push("flip Y");
+  if (t.rotateDeg % 360) parts.push(`${t.rotateDeg}°`);
+  if (t.scaleX !== 1 || t.scaleY !== 1) parts.push(t.scaleX === t.scaleY ? `×${t.scaleX}` : `×${t.scaleX}/${t.scaleY}`);
+  if (t.offsetXMm || t.offsetYMm) parts.push(`+${t.offsetXMm},${t.offsetYMm} mm`);
+  return parts.length ? parts.join(" ") : "transform";
 }
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;

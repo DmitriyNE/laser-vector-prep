@@ -11,8 +11,8 @@ use crate::region::LoopRule;
 
 /// Current profile schema version. Every change after deployment bumps it together with a
 /// migration in `profile` (v1 was deployed on 2026-10-25; v2 adds the audit width, v3 the
-/// patterns of 2026-10-26, v4 heal layers).
-pub const SCHEMA_VERSION: u32 = 4;
+/// patterns of 2026-10-26, v4 heal layers, v5 transform layers).
+pub const SCHEMA_VERSION: u32 = 5;
 
 macro_rules! id_type {
     ($name:ident, $doc:literal) => {
@@ -172,6 +172,80 @@ impl Default for Heal {
         Self {
             tolerance_mm: default_heal_tolerance(),
         }
+    }
+}
+
+/// A transform layer's transform (schema v5, D43): the layer's result, after its operation
+/// and healing, scaled along x and y, mirrored, rotated counter-clockwise, in that order
+/// about the centre of `pivot`'s bounds, then moved by the offset. Arcs stay exact unless
+/// the two scales differ, which flattens them within 1 µm.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerTransform {
+    #[serde(default = "default_one_f64")]
+    pub scale_x: f64,
+    #[serde(default = "default_one_f64")]
+    pub scale_y: f64,
+    /// Negate x about the pivot (mirror left to right).
+    #[serde(default)]
+    pub flip_x: bool,
+    /// Negate y about the pivot (mirror top to bottom).
+    #[serde(default)]
+    pub flip_y: bool,
+    /// Counter-clockwise, degrees.
+    #[serde(default)]
+    pub rotate_deg: f64,
+    #[serde(default)]
+    pub offset_x_mm: f64,
+    #[serde(default)]
+    pub offset_y_mm: f64,
+    /// The operand whose bounds' centre the transform pivots about: a slot or a layer (the
+    /// board outline, so that layers transformed alike stay registered). Absent: this
+    /// layer's own result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<Operand>,
+}
+
+impl Default for LayerTransform {
+    fn default() -> Self {
+        Self {
+            scale_x: 1.0,
+            scale_y: 1.0,
+            flip_x: false,
+            flip_y: false,
+            rotate_deg: 0.0,
+            offset_x_mm: 0.0,
+            offset_y_mm: 0.0,
+            pivot: None,
+        }
+    }
+}
+
+impl LayerTransform {
+    /// The transform about `pivot` (the centre of the pivot operand's bounds). Rotations by
+    /// whole quarter turns are exact.
+    pub fn affine(&self, pivot: crate::geom::Point) -> crate::affine::Affine {
+        use crate::affine::Affine;
+        let sx = if self.flip_x {
+            -self.scale_x
+        } else {
+            self.scale_x
+        };
+        let sy = if self.flip_y {
+            -self.scale_y
+        } else {
+            self.scale_y
+        };
+        let deg = self.rotate_deg.rem_euclid(360.0);
+        let rotation = if deg % 90.0 == 0.0 {
+            Affine::quarter_turns((deg / 90.0) as u8)
+        } else {
+            Affine::rotate(deg.to_radians())
+        };
+        Affine::scale(sx, sy)
+            .then(&rotation)
+            .about(pivot)
+            .then(&Affine::translate(self.offset_x_mm, self.offset_y_mm))
     }
 }
 
@@ -567,6 +641,9 @@ pub struct WorkingLayer {
     /// Linework only: join the loose ends of the merged inputs. Schema v4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heal: Option<Heal>,
+    /// Move, mirror, rotate or scale the layer's result (a transform layer). Schema v5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<LayerTransform>,
     #[serde(default)]
     pub interpretation: Interpretation,
     #[serde(default)]
@@ -576,6 +653,16 @@ pub struct WorkingLayer {
     /// Visible and usable as an operand, but never emits marks of its own.
     #[serde(default)]
     pub reference_only: bool,
+}
+
+impl WorkingLayer {
+    /// Everything the layer reads: its inputs, its operands and its transform's pivot.
+    pub fn dependencies(&self) -> impl Iterator<Item = &Operand> {
+        self.inputs
+            .iter()
+            .chain(&self.operands)
+            .chain(self.transform.as_ref().and_then(|t| t.pivot.as_ref()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

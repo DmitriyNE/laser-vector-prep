@@ -7,6 +7,7 @@ import type {
   EvaluationSummary,
   Diagnostic,
   ImportSettings,
+  LayerTransform,
   MatchRule,
   Operand,
   OrderPreview,
@@ -18,6 +19,7 @@ import type {
 import { Cancelled, GeometryWorker, WorkerCrashed, type Progress } from "../worker/client.js";
 import { download, shortId } from "../util/download.js";
 import type { Edit, Removal } from "./graph.js";
+import { layerReads } from "./labels.js";
 import * as db from "./profileStore.js";
 import type { SavedProfile } from "./profileStore.js";
 
@@ -42,6 +44,9 @@ function stored(key: string, fallback: number): number {
 }
 /** Default tolerance of a new heal layer (mm): the core's `heal::SNAP_MM`. */
 export const HEAL_TOLERANCE_MM = 0.001;
+
+/** A transform that changes nothing yet, about the layer's own centre. */
+export const identityTransform = (): LayerTransform => ({ scaleX: 1, scaleY: 1, flipX: false, flipY: false, rotateDeg: 0, offsetXMm: 0, offsetYMm: 0, pivot: null });
 
 export class ProjectStore {
   worker = new GeometryWorker();
@@ -711,7 +716,7 @@ export class ProjectStore {
   /** Layers (by name) that use a slot as an input. */
   bindingUsers(id: string): string[] {
     return this.profile.workingLayers
-      .filter((l) => [...l.inputs, ...l.operands].some((o) => "source" in o && o.source === id))
+      .filter((l) => layerReads(l).some((o) => "source" in o && o.source === id))
       .map((l) => l.name);
   }
 
@@ -733,24 +738,25 @@ export class ProjectStore {
   // ---- structure: layers, passes, groups, and the edits drawn on the graph -------------
 
   /** Add a working layer (a region, or an envelope: a bounded domain) and select it. */
-  addLayer(kind: "region" | "envelope" | "heal" = "region"): string {
+  addLayer(kind: "region" | "envelope" | "heal" | "transform" = "region"): string {
     const id = shortId("wl");
     this.update((p) => {
       const n = p.workingLayers.length + 1;
       p.workingLayers.push({
         id,
-        name: kind === "envelope" ? `Envelope ${n}` : kind === "heal" ? `Heal ${n}` : `Layer ${n}`,
-        kind: kind === "heal" ? "linework" : kind,
+        name: kind === "envelope" ? `Envelope ${n}` : kind === "heal" ? `Heal ${n}` : kind === "transform" ? `Transform ${n}` : `Layer ${n}`,
+        kind: kind === "heal" ? "linework" : kind === "transform" ? "region" : kind,
         inputs: [],
         operands: [],
         op: "union",
         envelope: kind === "envelope" ? { provider: "boundingBox", marginMm: 0.5 } : null,
         heal: kind === "heal" ? { toleranceMm: HEAL_TOLERANCE_MM } : null,
+        transform: kind === "transform" ? identityTransform() : null,
         interpretation: { loopRule: "mergeThenNest", strokeWidth: "original" },
         passes: [],
         enabled: true,
         // Envelopes and heal layers feed other layers; they never mark unless asked explicitly.
-        referenceOnly: kind !== "region",
+        referenceOnly: kind === "envelope" || kind === "heal",
       });
     });
     this.selection = { kind: "layer", id };
@@ -785,6 +791,7 @@ export class ProjectStore {
       for (const l of p.workingLayers) {
         l.inputs = l.inputs.filter(other);
         l.operands = l.operands.filter(other);
+        if (l.transform?.pivot && !other(l.transform.pivot)) l.transform.pivot = null;
       }
       p.optimizer.protected = p.optimizer.protected.filter((x) => x !== id);
     });

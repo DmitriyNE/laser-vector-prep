@@ -759,3 +759,31 @@ the tolerance.
 
 Alternatives offered: remembering settings by file name in the browser, and per-format
 defaults for files that declare no units.
+
+## D43 — Transform layers: mirror, rotate, scale and move about a chosen centre (2026-11-26)
+
+Asked about import settings (D42), the owner also wanted a transform layer. Offered three
+centres for mirroring, rotating and scaling (2026-11-26), the owner chose the centre of a
+chosen operand.
+
+- **Any working layer may transform its result** (`transform`, schema v5), after its
+  operation and healing: scale along x and y, mirror in x and y, rotate counter-clockwise
+  by any angle, in that order about the centre, then move by an offset. "+ transform" adds
+  a region layer with an identity transform; the kind can be changed as for any layer.
+- **The centre is the middle of a pivot operand's bounds**: a slot (as read) or a layer
+  (its result). Absent, it is the layer's own result. A pivot is a dependency like an
+  input: it orders evaluation, closes cycles, keys the cache, and keeps a slot from being
+  deleted. Copper and outline mirrored about the same outline slot stay registered and the
+  board stays where it was, for any board; an unbound or empty pivot blocks the layer
+  with an error rather than pivoting about another point.
+- **Arcs stay exact** under mirrors, rotations and equal scales; unequal scales (shrink
+  compensation) turn them into ellipse arcs, flattened within 1 µm of the most stretched
+  direction. Whole quarter turns are exact. Mirroring reverses region loops, so outers
+  stay counter-clockwise.
+- In the graph the pivot is a dotted edge into group A, edited in the properties.
+
+A v4 profile transforms nothing, so the migration changes nothing.
+
+Rejected: the layer's own centre only (layers transformed separately drift apart unless
+their bounds match), and the origin or a typed point (a profile tied to one board's
+coordinates).

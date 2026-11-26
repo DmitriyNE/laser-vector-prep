@@ -172,6 +172,31 @@ describe("model graph", () => {
   });
 });
 
+describe("transform layers on the graph", () => {
+  // wl-cu mirrored about the outline layer's centre.
+  const mirrored: Profile = {
+    ...profile,
+    workingLayers: profile.workingLayers.map((l) =>
+      l.id === "wl-cu" ? { ...l, transform: { scaleX: 1, scaleY: 1, flipX: true, flipY: false, rotateDeg: 90, offsetXMm: 0, offsetYMm: 0, pivot: { layer: "wl-edge" } } } : l,
+    ),
+  };
+
+  it("draws the pivot as its own edge into group A and labels the transform", () => {
+    const { nodes, edges } = buildGraph(mirrored, sources, evaluation);
+    const pivots = edges.filter((e) => e.kind === "pivot");
+    expect(pivots.map((e) => `${e.source}>${e.target}/${e.targetHandle}`)).toEqual(["layer:wl-edge>layer:wl-cu/a"]);
+    expect(edgeRemoval(pivots[0]!, mirrored, sources)).toBeNull();
+    const cu = nodes.find((n) => n.id === "layer:wl-cu")!.data;
+    expect(cu.kind === "layer" && cu.op).toBe("union · flip X 90°");
+  });
+
+  it("counts the pivot as a dependency", () => {
+    expect(dependencies(mirrored, "wl-cu")).toEqual(new Set(["wl-edge"]));
+    // wl-edge reading wl-cu would close a cycle through the pivot.
+    expect(connectionEdit(mirrored, sources, { source: "layer:wl-cu", sourceHandle: "out", target: "layer:wl-edge", targetHandle: "a" })).toBe("that would make a cycle");
+  });
+});
+
 describe("editing on the graph", () => {
   const c = (source: string, sourceHandle: string, target: string, targetHandle: string) => connectionEdit(profile, sources, { source, sourceHandle, target, targetHandle });
 

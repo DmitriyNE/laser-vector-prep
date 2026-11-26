@@ -250,7 +250,7 @@ fn topo_order(profile: &Profile) -> (Vec<LayerId>, Vec<LayerId>) {
     let mut indegree: HashMap<&LayerId, usize> = ids.iter().map(|id| (*id, 0)).collect();
     let mut dependents: HashMap<&LayerId, Vec<&LayerId>> = HashMap::new();
     for l in &profile.working_layers {
-        for op in l.inputs.iter().chain(&l.operands) {
+        for op in l.dependencies() {
             if let Operand::Layer(dep) = op
                 && known.contains(dep)
             {
@@ -299,9 +299,7 @@ fn waves<'a>(profile: &Profile, order: &'a [LayerId]) -> Vec<Vec<&'a LayerId>> {
     for id in order {
         let layer = profile.layer(id).expect("ordered layer exists");
         let l = layer
-            .inputs
-            .iter()
-            .chain(&layer.operands)
+            .dependencies()
             .filter_map(|op| match op {
                 Operand::Layer(dep) => level.get(dep).map(|l| l + 1),
                 Operand::Source(_) => None,
@@ -701,7 +699,7 @@ impl Evaluator {
             ..layer.clone()
         };
         hash_json(&mut h, &config);
-        for op in layer.inputs.iter().chain(&layer.operands) {
+        for op in layer.dependencies() {
             match op {
                 Operand::Source(sid) => match bindings.get(sid) {
                     Some(BindingStatus::Matched(i, name)) => {
@@ -1029,6 +1027,36 @@ fn compute_layer(
             })
         }
     };
+    let geometry = match &layer.transform {
+        None => geometry,
+        Some(t) => {
+            let pivot = match &t.pivot {
+                None => geometry.bounds(),
+                Some(op) => match pivot_bounds(op, sources, bindings, done) {
+                    Ok(b) => Some(b),
+                    Err(why) => {
+                        diags.push(Diagnostic::error(
+                            "eval.transform_pivot",
+                            format!("the transform has no centre: {why}"),
+                        ));
+                        return blocked(diags);
+                    }
+                },
+            };
+            match pivot {
+                // Nothing to transform when the layer itself is empty.
+                None => geometry,
+                Some(b) => {
+                    let centre = Point::new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0);
+                    let xf = t.affine(centre);
+                    for p in &mut loose {
+                        *p = xf.apply(*p);
+                    }
+                    geometry.transformed(&xf, TRANSFORM_TOLERANCE_MM)
+                }
+            }
+        }
+    };
     if geometry.is_empty() {
         diags.push(Diagnostic::warning(
             "eval.empty_layer",
@@ -1050,6 +1078,48 @@ fn compute_layer(
         geometry,
         diagnostics: diags,
         loose_ends: loose,
+    }
+}
+
+/// Chord tolerance of arcs a transform layer flattens (unequal scales turn them into
+/// ellipse arcs).
+const TRANSFORM_TOLERANCE_MM: f64 = 0.001;
+
+/// Bounds of a transform's pivot operand: a bound source layer as read, or an evaluated
+/// layer's result. An unbound slot or an empty operand has no centre.
+fn pivot_bounds(
+    op: &Operand,
+    sources: &Sources,
+    bindings: &BTreeMap<SourceId, BindingStatus>,
+    done: &BTreeMap<LayerId, LayerResult>,
+) -> Result<BBox, String> {
+    match op {
+        Operand::Source(sid) => {
+            let Some(BindingStatus::Matched(i, name)) = bindings.get(sid) else {
+                return Err(format!("its pivot, slot {sid}, is not bound"));
+            };
+            sources.files[*i]
+                .doc
+                .layer(name)
+                .into_iter()
+                .flat_map(|l| &l.primitives)
+                .filter_map(|p| match p {
+                    Primitive::Path { pline, .. } => pline::bounds(pline),
+                    Primitive::Hatch { loops, .. } => loops
+                        .iter()
+                        .filter_map(pline::bounds)
+                        .reduce(|a, b| a.union(b)),
+                })
+                .reduce(|a, b| a.union(b))
+                .ok_or_else(|| format!("its pivot, slot {sid}, is empty"))
+        }
+        Operand::Layer(lid) => match done.get(lid) {
+            Some(r) => r
+                .geometry
+                .bounds()
+                .ok_or_else(|| format!("its pivot, layer {lid}, is empty")),
+            None => Err(format!("its pivot, layer {lid}, did not evaluate")),
+        },
     }
 }
 
@@ -1211,6 +1281,7 @@ mod tests {
     use crate::geom::Point;
     use crate::profile::pcb_positive_ldi;
     use crate::units::Unit;
+    use std::f64::consts::PI;
 
     fn board() -> SourceDocument {
         let mut d = Document::new(Unit::Millimetre);
@@ -1409,6 +1480,7 @@ mod tests {
             op: LayerOp::Union,
             envelope: None,
             heal: None,
+            transform: None,
             interpretation: Interpretation::default(),
             passes: vec![],
             enabled: true,
@@ -1597,6 +1669,7 @@ mod tests {
             op: LayerOp::Union,
             envelope: None,
             heal: None,
+            transform: None,
             interpretation: Interpretation::default(),
             passes: Vec::new(),
             enabled: true,
@@ -1622,6 +1695,222 @@ mod tests {
             open.message
         );
         assert_eq!(r.loose_ends.len(), 10);
+    }
+
+    /// A 10 × 4 rectangle with a circle of radius 1 at (3, 2) on layer PART, and an outline
+    /// from (0, 0) to (40, 20) on layer OUTLINE; a profile with slots for both and no layers.
+    fn transform_setup() -> (Sources, Profile) {
+        let mut d = Document::new(Unit::Millimetre);
+        d.layer("PART", 1).layer("OUTLINE", 2);
+        d.add(
+            "PART",
+            Entity::rect(Point::new(2.0, 1.0), Point::new(12.0, 5.0)),
+        );
+        d.add(
+            "PART",
+            Entity::Circle {
+                center: Point::new(20.0, 3.0),
+                radius: 1.0,
+            },
+        );
+        d.add(
+            "OUTLINE",
+            Entity::rect(Point::new(0.0, 0.0), Point::new(40.0, 20.0)),
+        );
+        let mut sources = Sources::default();
+        sources.add(
+            "x.dxf",
+            read_str(&d.to_dxf(), &ReadOptions::default()).unwrap(),
+        );
+        let mut profile = Profile::empty("t", "t");
+        for (id, name) in [("src-part", "PART"), ("src-outline", "OUTLINE")] {
+            profile.source_bindings.push(SourceBinding {
+                id: SourceId::new(id),
+                name: name.into(),
+                required: true,
+                rules: vec![MatchRule::LayerName {
+                    format: None,
+                    name: name.into(),
+                }],
+            });
+        }
+        (sources, profile)
+    }
+
+    fn transformed(id: &str, input: Operand, t: LayerTransform) -> WorkingLayer {
+        WorkingLayer {
+            id: LayerId::new(id),
+            name: id.into(),
+            kind: GeometryKind::Region,
+            inputs: vec![input],
+            operands: vec![],
+            op: LayerOp::Union,
+            envelope: None,
+            heal: None,
+            transform: Some(t),
+            interpretation: Interpretation::default(),
+            passes: vec![],
+            enabled: true,
+            reference_only: false,
+        }
+    }
+
+    fn region_of<'a>(e: &'a Evaluation, id: &str) -> &'a Region {
+        match &e.layers[&LayerId::new(id)].geometry {
+            Geometry::Region(r) => r,
+            Geometry::Linework(_) => panic!("{id} is linework"),
+        }
+    }
+
+    fn assert_bounds(r: &Region, want: [f64; 4]) {
+        let b = r.bounds().unwrap();
+        let got = [b.min.x, b.min.y, b.max.x, b.max.y];
+        for k in 0..4 {
+            assert!((got[k] - want[k]).abs() < 1e-9, "{got:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn a_transform_mirrors_about_the_centre_of_its_pivot() {
+        let (sources, mut profile) = transform_setup();
+        let part = Operand::Source(SourceId::new("src-part"));
+        let flip = LayerTransform {
+            flip_x: true,
+            ..LayerTransform::default()
+        };
+        // About the outline (centre x = 20): x -> 40 - x, so the part lands at 19..38.
+        profile.working_layers.push(transformed(
+            "wl-board",
+            part.clone(),
+            LayerTransform {
+                pivot: Some(Operand::Source(SourceId::new("src-outline"))),
+                ..flip.clone()
+            },
+        ));
+        // About its own centre (x = 11.5): it stays where it was.
+        profile
+            .working_layers
+            .push(transformed("wl-own", part.clone(), flip.clone()));
+        let e = Evaluator::new().evaluate(&profile, &sources);
+        let board = region_of(&e, "wl-board");
+        assert_bounds(board, [19.0, 1.0, 38.0, 5.0]);
+        assert_eq!(board.outers().count(), 2, "outers stay counter-clockwise");
+        // The circle stays one exact arc loop: mirrored, its bulges are negated, then the
+        // loop reversed to stay counter-clockwise.
+        let circle = board
+            .outers()
+            .find(|l| pline::bounds(l).unwrap().max.x < 22.0)
+            .unwrap();
+        assert!(circle.iter_vertexes().all(|v| v.bulge.abs() > 0.4));
+        assert!((board.area() - (40.0 + PI)).abs() < 1e-9);
+        assert_bounds(region_of(&e, "wl-own"), [2.0, 1.0, 21.0, 5.0]);
+        assert!(e.diagnostics.iter().all(|d| d.severity != Severity::Error));
+    }
+
+    #[test]
+    fn rotation_scale_and_offset_compose_about_the_pivot() {
+        let (sources, mut profile) = transform_setup();
+        let part = Operand::Source(SourceId::new("src-part"));
+        // A quarter turn about the own centre (11.5, 3), then 100 mm to the right.
+        profile.working_layers.push(transformed(
+            "wl-turn",
+            part.clone(),
+            LayerTransform {
+                rotate_deg: 90.0,
+                offset_x_mm: 100.0,
+                ..LayerTransform::default()
+            },
+        ));
+        // Shrink compensation: x by 1.001, y by 0.999 about the outline's centre (20, 10).
+        profile.working_layers.push(transformed(
+            "wl-shrink",
+            part.clone(),
+            LayerTransform {
+                scale_x: 1.001,
+                scale_y: 0.999,
+                pivot: Some(Operand::Source(SourceId::new("src-outline"))),
+                ..LayerTransform::default()
+            },
+        ));
+        let e = Evaluator::new().evaluate(&profile, &sources);
+        // x spans 2..21 (half 9.5) and y 1..5 (half 2): turned, y spans 3 ± 9.5, x 11.5 ± 2.
+        assert_bounds(region_of(&e, "wl-turn"), [109.5, -6.5, 113.5, 12.5]);
+        let shrink = region_of(&e, "wl-shrink");
+        let sx = |x: f64| 20.0 + (x - 20.0) * 1.001;
+        let sy = |y: f64| 10.0 + (y - 10.0) * 0.999;
+        assert_bounds(shrink, [sx(2.0), sy(1.0), sx(21.0), sy(5.0)]);
+        // The circle became an ellipse, flattened within 1 µm (chords cut off about 2/3 of
+        // its perimeter times the tolerance): the area scales by both factors.
+        let want = (40.0 + PI) * 1.001 * 0.999;
+        let lost = want - shrink.area();
+        assert!((0.0..0.005).contains(&lost), "{}", shrink.area());
+    }
+
+    #[test]
+    fn a_pivot_layer_is_a_dependency_and_an_unbound_pivot_blocks() {
+        let (sources, mut profile) = transform_setup();
+        let part = Operand::Source(SourceId::new("src-part"));
+        let mut outline = transformed(
+            "wl-outline",
+            Operand::Source(SourceId::new("src-outline")),
+            LayerTransform::default(),
+        );
+        outline.transform = None;
+        // Listed before the layer it pivots about.
+        profile.working_layers.push(transformed(
+            "wl-board",
+            part.clone(),
+            LayerTransform {
+                flip_y: true,
+                pivot: Some(Operand::Layer(LayerId::new("wl-outline"))),
+                ..LayerTransform::default()
+            },
+        ));
+        profile.working_layers.push(outline);
+        let mut ev = Evaluator::new();
+        let e = ev.evaluate(&profile, &sources);
+        assert_eq!(
+            e.order,
+            vec![LayerId::new("wl-outline"), LayerId::new("wl-board")]
+        );
+        // y -> 20 - y.
+        assert_bounds(region_of(&e, "wl-board"), [2.0, 15.0, 21.0, 19.0]);
+        // Moving the pivot recomputes the layer.
+        profile.working_layers[1].transform = Some(LayerTransform {
+            offset_y_mm: 10.0,
+            ..LayerTransform::default()
+        });
+        let e = ev.evaluate(&profile, &sources);
+        assert!(!e.layers[&LayerId::new("wl-board")].cached);
+        assert_bounds(region_of(&e, "wl-board"), [2.0, 35.0, 21.0, 39.0]);
+        // A pivot through the layer's own reader is a cycle.
+        profile.working_layers[1].inputs = vec![Operand::Layer(LayerId::new("wl-board"))];
+        let e = ev.evaluate(&profile, &sources);
+        assert!(e.diagnostics.iter().any(|d| d.code == "eval.cycle"));
+        // An unbound pivot slot blocks the layer rather than pivoting somewhere else.
+        let (sources, mut profile) = transform_setup();
+        profile.source_bindings[1].required = false;
+        profile.source_bindings[1].rules = vec![MatchRule::LayerName {
+            format: None,
+            name: "NOWHERE".into(),
+        }];
+        profile.working_layers.push(transformed(
+            "wl-board",
+            part,
+            LayerTransform {
+                flip_x: true,
+                pivot: Some(Operand::Source(SourceId::new("src-outline"))),
+                ..LayerTransform::default()
+            },
+        ));
+        let e = Evaluator::new().evaluate(&profile, &sources);
+        let r = &e.layers[&LayerId::new("wl-board")];
+        assert!(r.geometry.is_empty());
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.code == "eval.transform_pivot" && d.severity == Severity::Error)
+        );
     }
 
     #[test]
@@ -1663,6 +1952,7 @@ mod tests {
                 op,
                 envelope: None,
                 heal: None,
+                transform: None,
                 interpretation: Interpretation::default(),
                 passes: vec![],
                 enabled: true,
@@ -1736,6 +2026,7 @@ mod tests {
             op: LayerOp::Union,
             envelope: Some(provider),
             heal: None,
+            transform: None,
             interpretation: Interpretation::default(),
             passes: vec![],
             enabled: true,
@@ -1753,6 +2044,7 @@ mod tests {
             op: LayerOp::Subtraction,
             envelope: None,
             heal: None,
+            transform: None,
             interpretation: Interpretation::default(),
             passes: vec![],
             enabled: true,
@@ -1984,6 +2276,7 @@ mod tests {
                 join: JoinStyle::Miter { limit: 4.0 },
             }),
             heal: None,
+            transform: None,
             interpretation: Interpretation {
                 loop_rule: LoopRuleCfg::MergeThenNest,
                 stroke_width: StrokeWidth::None,

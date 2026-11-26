@@ -243,6 +243,7 @@ Order: Gerber → optimizer → SVG → PDF → GDSII → IPC-2581 → SVG/DXF e
 
 - [x] Per-file import settings: units for DXF, Gerber and SVG; scale, mirror and quarter
       turns about the file's origin; one curve tolerance; read again on change
-- [ ] Transform layers: mirror, rotate, scale per axis and offset about the centre of a
-      chosen operand
+- [x] Transform layers: mirror, rotate, scale per axis and offset about the centre of a
+      chosen operand (schema v5); the pivot as a dependency and a dotted graph edge
+- [ ] Step and repeat (an array of copies) would fit the same field
 - [ ] Remember a file's import settings by name between sessions (offered, not chosen)

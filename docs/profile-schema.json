@@ -327,6 +327,59 @@
       ],
       "type": "string"
     },
+    "LayerTransform": {
+      "description": "A transform layer's transform (schema v5, D43): the layer's result, after its operation\nand healing, scaled along x and y, mirrored, rotated counter-clockwise, in that order\nabout the centre of `pivot`'s bounds, then moved by the offset. Arcs stay exact unless\nthe two scales differ, which flattens them within 1 µm.",
+      "properties": {
+        "flipX": {
+          "default": false,
+          "description": "Negate x about the pivot (mirror left to right).",
+          "type": "boolean"
+        },
+        "flipY": {
+          "default": false,
+          "description": "Negate y about the pivot (mirror top to bottom).",
+          "type": "boolean"
+        },
+        "offsetXMm": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        },
+        "offsetYMm": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        },
+        "pivot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Operand"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The operand whose bounds' centre the transform pivots about: a slot or a layer (the\nboard outline, so that layers transformed alike stay registered). Absent: this\nlayer's own result."
+        },
+        "rotateDeg": {
+          "default": 0.0,
+          "description": "Counter-clockwise, degrees.",
+          "format": "double",
+          "type": "number"
+        },
+        "scaleX": {
+          "default": 1.0,
+          "format": "double",
+          "type": "number"
+        },
+        "scaleY": {
+          "default": 1.0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
     "LoopRuleCfg": {
       "enum": [
         "evenOdd",
@@ -1227,6 +1280,17 @@
           "default": false,
           "description": "Visible and usable as an operand, but never emits marks of its own.",
           "type": "boolean"
+        },
+        "transform": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayerTransform"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Move, mirror, rotate or scale the layer's result (a transform layer). Schema v5."
         }
       },
       "required": [
@@ -1240,7 +1304,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Profile schema version 4. Older versions are migrated on import; newer ones are rejected. Lengths are millimetres, angles degrees.",
+  "description": "Profile schema version 5. Older versions are migrated on import; newer ones are rejected. Lengths are millimetres, angles degrees.",
   "properties": {
     "export": {
       "$ref": "#/$defs/ExportSettings",

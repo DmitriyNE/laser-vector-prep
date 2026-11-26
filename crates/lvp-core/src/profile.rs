@@ -51,7 +51,8 @@ impl std::error::Error for ProfileError {}
 /// One step migrations: `(from, f)` maps schema `from` to `from + 1`; the caller then sets
 /// `schemaVersion`. Version 1 is the first deployed schema (2026-10-25).
 type Migration = fn(Value) -> Result<Value, String>;
-const MIGRATIONS: &[(u32, Migration)] = &[(1, v1_to_v2), (2, v2_to_v3), (3, v3_to_v4)];
+const MIGRATIONS: &[(u32, Migration)] =
+    &[(1, v1_to_v2), (2, v2_to_v3), (3, v3_to_v4), (4, v4_to_v5)];
 
 /// v2 adds the optional per-group `auditWidthMm`. A v1 profile has no audit widths, which is
 /// exactly "audit off", so the data carries over unchanged; only the shape is checked.
@@ -80,6 +81,12 @@ fn v2_to_v3(value: Value) -> Result<Value, String> {
 /// v4 adds the optional `heal` of linework layers; a v3 profile heals nothing, so it carries
 /// over unchanged (the version again exists so that a v3 app rejects a v4 profile).
 fn v3_to_v4(value: Value) -> Result<Value, String> {
+    v2_to_v3(value)
+}
+
+/// v5 adds the optional `transform` of working layers; a v4 profile transforms nothing, so
+/// it carries over unchanged.
+fn v4_to_v5(value: Value) -> Result<Value, String> {
     v2_to_v3(value)
 }
 
@@ -257,7 +264,7 @@ pub fn validate(profile: &Profile) -> Vec<Diagnostic> {
                 .with_context(l.id.to_string()),
             );
         }
-        for op in l.inputs.iter().chain(&l.operands) {
+        for op in l.dependencies() {
             match op {
                 Operand::Source(s) if !source_ids.contains(s) => out.push(
                     Diagnostic::error(
@@ -303,6 +310,41 @@ pub fn validate(profile: &Profile) -> Vec<Diagnostic> {
                     .with_context(l.id.to_string()),
             ),
             _ => {}
+        }
+        if let Some(t) = &l.transform {
+            let finite = [
+                t.scale_x,
+                t.scale_y,
+                t.rotate_deg,
+                t.offset_x_mm,
+                t.offset_y_mm,
+            ]
+            .iter()
+            .all(|v| v.is_finite());
+            if !finite || !(t.scale_x > 0.0 && t.scale_y > 0.0) {
+                out.push(
+                    Diagnostic::error(
+                        "profile.transform",
+                        format!(
+                            "transform of layer {:?} needs finite numbers and positive scales (mirror with flip x or y)",
+                            l.name
+                        ),
+                    )
+                    .with_context(l.id.to_string()),
+                );
+            }
+            if t.pivot == Some(Operand::Layer(l.id.clone())) {
+                out.push(
+                    Diagnostic::error(
+                        "profile.transform_pivot",
+                        format!(
+                            "layer {:?} pivots about itself; leave the pivot empty for its own centre",
+                            l.name
+                        ),
+                    )
+                    .with_context(l.id.to_string()),
+                );
+            }
         }
         if l.kind == GeometryKind::Linework && l.op != LayerOp::Union {
             out.push(
@@ -672,6 +714,7 @@ fn layer(
         op: LayerOp::Union,
         envelope: None,
         heal: None,
+        transform: None,
         interpretation: Interpretation::default(),
         passes,
         enabled: true,
@@ -962,6 +1005,7 @@ pub fn pcb_positive_ldi() -> Profile {
             op: LayerOp::Union,
             envelope: None,
             heal: None,
+            transform: None,
             interpretation: Interpretation::default(),
             passes: vec![Pass {
                 id: PassId::new("pass-copper-fill"),
@@ -991,6 +1035,7 @@ pub fn pcb_positive_ldi() -> Profile {
             op: LayerOp::Union,
             envelope: None,
             heal: Some(Heal::default()),
+            transform: None,
             interpretation: Interpretation::default(),
             passes: vec![Pass {
                 id: PassId::new("pass-outline"),
@@ -1052,7 +1097,7 @@ mod tests {
             let json = to_json(p);
             let back = parse_profile(&json).unwrap();
             assert_eq!(&back, p, "{}", p.name);
-            assert!(json.contains("\"schemaVersion\": 4"));
+            assert!(json.contains("\"schemaVersion\": 5"));
             assert!(
                 p.working_layers
                     .iter()
@@ -1179,6 +1224,26 @@ mod tests {
             assert_eq!(migrated.schema_version, SCHEMA_VERSION);
             assert!(migrated.working_layers.iter().all(|l| l.heal.is_none()));
             assert_eq!(migrated, as_saved(&json, 3), "{name}");
+        }
+    }
+
+    #[test]
+    fn v4_profiles_migrate_to_v5_unchanged() {
+        // The built-in presets exactly as the v4 app wrote them, before transform layers.
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/profiles");
+        for preset in builtin_presets() {
+            let name = preset.profile_id.trim_start_matches("builtin-").to_string();
+            let json = std::fs::read_to_string(format!("{root}/v4-{name}.json")).unwrap();
+            assert!(json.contains("\"schemaVersion\": 4,"));
+            let migrated = parse_profile(&json).unwrap();
+            assert_eq!(migrated.schema_version, SCHEMA_VERSION);
+            assert!(
+                migrated
+                    .working_layers
+                    .iter()
+                    .all(|l| l.transform.is_none())
+            );
+            assert_eq!(migrated, as_saved(&json, 4), "{name}");
         }
     }
 

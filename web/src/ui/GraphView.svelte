@@ -207,6 +207,7 @@
         <button onclick={() => store.addLayer("region")}>+ layer</button>
         <button onclick={() => store.addLayer("envelope")}>+ envelope</button>
         <button onclick={() => store.addLayer("heal")} title="joins open paths whose ends meet within a tolerance into longer paths and closed loops, so an outline drawn in pieces can bound a region">+ heal</button>
+        <button onclick={() => store.addLayer("transform")} title="mirrors, rotates, scales or moves what it reads, about the centre of a chosen slot or layer (the board outline, for the bottom side)">+ transform</button>
         <button onclick={() => selectedLayer && store.addPass(selectedLayer)} disabled={!selectedLayer} title="add a pass to the selected layer">+ pass</button>
         <button onclick={() => store.addGroup()}>+ group</button>
         <span class="help" title="Drag from a ● on a node's right to a ● on another's left to connect; × on a connection removes it; Delete removes what is selected; double-click fits the view.">?</span>
@@ -232,6 +233,9 @@
   }
   .graph :global(.edge-b path) {
     stroke: #8a5cd0;
+  }
+  .graph :global(.edge-pivot path) {
+    stroke-dasharray: 2 3;
   }
   /* The same edge as the preview's minimap. */
   .graph :global(.svelte-flow__minimap) {

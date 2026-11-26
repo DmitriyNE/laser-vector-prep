@@ -65,6 +65,7 @@
     Layers <button class="add" onclick={() => store.addLayer("region")}>+ layer</button>
     <button class="add" onclick={() => store.addLayer("envelope")} title="a bounded domain around a reference set, for negative regions">+ envelope</button>
     <button class="add" onclick={() => store.addLayer("heal")} title="joins open paths whose ends meet within a tolerance into longer paths and closed loops, so an outline drawn in pieces can bound a region">+ heal</button>
+    <button class="add" onclick={() => store.addLayer("transform")} title="mirrors, rotates, scales or moves what it reads, about the centre of a chosen slot or layer (the board outline, for the bottom side)">+ transform</button>
   </h2>
   {#if store.profile.workingLayers.length === 0}
     <p class="hint">No working layers. Add one and pick its sources.</p>
@@ -248,8 +249,14 @@
     vertical-align: baseline;
     margin-right: 0.3rem;
   }
+  /* Four add buttons: they wrap as a whole rather than each into two lines. */
+  h2 {
+    flex-wrap: wrap;
+    row-gap: 0.2rem;
+  }
   .add {
     font-size: 11px;
+    white-space: nowrap;
   }
   .hint {
     font-size: 12px;

@@ -169,6 +169,22 @@ export interface Heal {
   toleranceMm: number;
 }
 
+/** A transform layer's transform: scale, mirror, rotate about the pivot's centre, then move (schema v5). */
+export interface LayerTransform {
+  scaleX: number;
+  scaleY: number;
+  /** Negate x about the pivot (mirror left to right). */
+  flipX: boolean;
+  /** Negate y about the pivot (mirror top to bottom). */
+  flipY: boolean;
+  /** Counter-clockwise, degrees. */
+  rotateDeg: number;
+  offsetXMm: number;
+  offsetYMm: number;
+  /** Whose bounds' centre it pivots about; absent: the layer's own result. */
+  pivot?: Operand | null;
+}
+
 export interface WorkingLayer {
   id: string;
   name: string;
@@ -182,6 +198,8 @@ export interface WorkingLayer {
   envelope?: EnvelopeProvider | null;
   /** Linework only: join loose ends within the tolerance (a heal layer). */
   heal?: Heal | null;
+  /** Move, mirror, rotate or scale the result (a transform layer). */
+  transform?: LayerTransform | null;
   interpretation: { loopRule: LoopRule; strokeWidth: StrokeWidth };
   passes: Pass[];
   enabled: boolean;

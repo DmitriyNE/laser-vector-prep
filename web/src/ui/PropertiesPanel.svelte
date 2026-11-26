@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Operand, StrokeWidth, OptimizerMode, JoinStyle, RingOrder } from "../core/types.js";
-  import { hexRgb, rgbHex, type ProjectStore } from "../state/project.svelte.js";
+  import { hexRgb, identityTransform, rgbHex, type ProjectStore } from "../state/project.svelte.js";
 
   let { store }: { store: ProjectStore } = $props();
 
@@ -83,6 +83,17 @@
         layer.envelope = null;
       }
       if (kind !== "linework") layer.heal = null;
+    });
+  }
+
+  /** A pivot as a select value: "" (own centre), "source:<id>" or "layer:<id>". */
+  const pivotKey = (o: Operand | null | undefined) => (!o ? "" : "source" in o ? `source:${o.source}` : `layer:${o.layer}`);
+  function setPivot(key: string) {
+    if (!layer?.transform) return;
+    const t = layer.transform;
+    const [kind, id] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+    store.update(() => {
+      t.pivot = key === "" ? null : kind === "source" ? { source: id } : { layer: id };
     });
   }
 
@@ -275,6 +286,36 @@
         <label>Width (mm) <input type="number" step="0.01" min="0.001" bind:value={layer.interpretation.strokeWidth.fixed.mm} oninput={touch} /></label>
       {/if}
     {/if}
+    <fieldset class="transform">
+      <legend>
+        <label class="check" title="mirror, rotate, scale and move this layer's result (after combining and healing) about the centre of a pivot: scale, then mirror, then rotate, then offset"
+          ><input type="checkbox" checked={!!layer.transform} onchange={(e) => { const on = (e.currentTarget as HTMLInputElement).checked; store.update(() => { layer.transform = on ? identityTransform() : null; }); }} /> transform</label
+        >
+      </legend>
+      {#if layer.transform}
+        {@const t = layer.transform}
+        <label title="the centre the transform mirrors, rotates and scales about: the middle of the chosen slot's or layer's bounds. Pick the board outline to transform several layers alike and keep them registered">Pivot
+          <select value={pivotKey(t.pivot)} onchange={(e) => setPivot((e.currentTarget as HTMLSelectElement).value)}>
+            <option value="">this layer's own centre</option>
+            {#each store.profile.sourceBindings as b (b.id)}<option value={`source:${b.id}`}>centre of source: {b.name}</option>{/each}
+            {#each store.profile.workingLayers.filter((l) => l.id !== layer.id) as l (l.id)}<option value={`layer:${l.id}`}>centre of layer: {l.name}</option>{/each}
+          </select>
+        </label>
+        <div class="pair">
+          <label class="check" title="mirror left to right: negates x about the pivot"><input type="checkbox" bind:checked={t.flipX} onchange={touch} /> flip X</label>
+          <label class="check" title="mirror top to bottom: negates y about the pivot"><input type="checkbox" bind:checked={t.flipY} onchange={touch} /> flip Y</label>
+        </div>
+        <label title="counter-clockwise, after scaling and mirroring">Rotate (°) <input type="number" step="90" bind:value={t.rotateDeg} oninput={touch} /></label>
+        <div class="pair" title="along x and y before rotating, e.g. 1.0005 to compensate material shrinkage; unequal scales turn arcs into ellipses, flattened within 1 µm">
+          <label>Scale X <input type="number" step="0.0001" min="0.000001" bind:value={t.scaleX} oninput={touch} /></label>
+          <label>Scale Y <input type="number" step="0.0001" min="0.000001" bind:value={t.scaleY} oninput={touch} /></label>
+        </div>
+        <div class="pair" title="moved by this after everything else">
+          <label>Offset X (mm) <input type="number" step="0.1" bind:value={t.offsetXMm} oninput={touch} /></label>
+          <label>Offset Y (mm) <input type="number" step="0.1" bind:value={t.offsetYMm} oninput={touch} /></label>
+        </div>
+      {/if}
+    </fieldset>
     <label class="check" title="runs its passes; a disabled layer still serves as an input"><input type="checkbox" bind:checked={layer.enabled} onchange={touch} /> enabled</label>
     <label class="check" title="never marks: only an input of other layers"><input type="checkbox" bind:checked={layer.referenceOnly} onchange={touch} /> reference only</label>
   {:else if passInfo}
@@ -531,6 +572,14 @@
     margin: 0.4rem 0;
     padding: 0.3rem 0.5rem;
     font-size: 12px;
+  }
+  fieldset.transform legend label {
+    margin: 0;
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 0.5rem;
   }
   .hint {
     font-size: 11px;
