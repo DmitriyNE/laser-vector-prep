@@ -23,13 +23,36 @@ export interface SourceLayerSummary {
   boundsMm: Bounds | null;
 }
 
+/** Unit symbols as import settings name them (`um` is micrometres). */
+export type Unit = "mm" | "um" | "cm" | "m" | "in" | "mil" | "ft" | "pt" | "px";
+
+/** How a file is read: units, placement about its origin, curve tolerance (never in a profile). */
+export interface ImportSettings {
+  /** Units of the file's coordinates; absent uses what the file declares (or the assumption). */
+  units?: Unit;
+  scale: number;
+  /** Negate x (mirror left to right). */
+  flipX: boolean;
+  /** Negate y (mirror top to bottom). */
+  flipY: boolean;
+  /** Counter-clockwise quarter turns, 0 to 3, after scaling and mirroring. */
+  quarterTurns: number;
+  /** Chord tolerance of curves flattened at import (mm). */
+  toleranceMm: number;
+}
+
 export interface SourceSummary {
   index: number;
   name: string;
   format: SourceFormat;
   version: string | null;
+  /** Units the file declares (symbol), if any. */
   units: string | null;
-  assumedUnits: string;
+  /** Units its coordinates were read in: set, else declared, else assumed (mm; px for SVG). */
+  unitsUsed: string | null;
+  /** Whether this format's units can be set (DXF, Gerber, SVG). */
+  unitsSettable: boolean;
+  settings: ImportSettings;
   boundsMm: Bounds | null;
   layers: SourceLayerSummary[];
   diagnostics: Diagnostic[];

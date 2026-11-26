@@ -25,5 +25,7 @@ test("an Inkscape-style SVG imports as layers and drives the general-marking pre
   expect(fill.closed).toBeGreaterThanOrEqual(4);
   expect(fill.open).toBeGreaterThan(20);
   // Declared millimetres; the size shown is the content's extent (x 2..55, y 2..16).
-  await expect(page.locator(".source .meta").first()).toContainText("Millimetre · 53.000 × 14.000 mm");
+  await expect(page.locator(".source select.units").first()).toHaveValue("");
+  await expect(page.locator(".source select.units option:checked").first()).toHaveText("mm");
+  await expect(page.locator(".source .size").first()).toHaveText("53.000 × 14.000 mm");
 });

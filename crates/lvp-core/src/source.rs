@@ -4,6 +4,9 @@
 //! Every reader produces the same thing: named layers of primitives in millimetres, plus
 //! diagnostics. Readers never execute anything from the file and never fetch anything.
 
+use serde::{Deserialize, Serialize};
+
+use crate::affine::{self, Affine};
 use crate::diag::Diagnostic;
 use crate::dxf;
 use crate::model::SourceFormat;
@@ -18,6 +21,11 @@ pub struct ReadOptions {
     pub tolerance_mm: f64,
     /// Units applied when the file declares none.
     pub assume_units: Unit,
+    /// Units of the file's coordinates, overriding what it declares. Honoured by the
+    /// readers whose files may declare none or the wrong ones ([`units_settable`]).
+    pub units: Option<Unit>,
+    /// Scale, mirror and rotation applied to everything read.
+    pub placement: Placement,
     /// Work limit for one import, in [`Budget`] units.
     pub max_work: u64,
 }
@@ -25,10 +33,144 @@ pub struct ReadOptions {
 impl Default for ReadOptions {
     fn default() -> Self {
         Self {
-            tolerance_mm: 0.001,
+            tolerance_mm: DEFAULT_TOLERANCE_MM,
             assume_units: Unit::Millimetre,
+            units: None,
+            placement: Placement::default(),
             max_work: MAX_IMPORT_WORK,
         }
+    }
+}
+
+/// Chord tolerance of curves flattened at import (1 µm).
+pub const DEFAULT_TOLERANCE_MM: f64 = 0.001;
+
+/// Whether a format's units can be set at import: DXF (`$INSUNITS` missing, or wrong when a
+/// drawing was made on another unit's template), Gerber (`MO` missing in old files) and SVG
+/// (a root size without units is CSS pixels, which other programs write at 72 per inch).
+/// PDF points, GDSII database units and IPC-2581 units are exact.
+pub fn units_settable(format: SourceFormat) -> bool {
+    matches!(
+        format,
+        SourceFormat::Dxf | SourceFormat::Gerber | SourceFormat::Svg
+    )
+}
+
+/// What an import does to a file's geometry after reading it, about the file's origin:
+/// scale, then mirror, then rotate counter-clockwise in quarter turns. Every step is a
+/// similarity, so arcs stay exact; stroke widths scale with the drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Placement {
+    pub scale: f64,
+    /// Negate x (mirror left to right).
+    pub flip_x: bool,
+    /// Negate y (mirror top to bottom).
+    pub flip_y: bool,
+    /// Counter-clockwise quarter turns, 0 to 3.
+    pub quarter_turns: u8,
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            flip_x: false,
+            flip_y: false,
+            quarter_turns: 0,
+        }
+    }
+}
+
+impl Placement {
+    pub fn affine(&self) -> Affine {
+        let sx = if self.flip_x { -self.scale } else { self.scale };
+        let sy = if self.flip_y { -self.scale } else { self.scale };
+        Affine::scale(sx, sy).then(&Affine::quarter_turns(self.quarter_turns))
+    }
+
+    pub fn is_identity(&self) -> bool {
+        self.affine().is_identity()
+    }
+
+    /// How the placement reads in a diagnostic: "scaled ×2, mirrored in x, rotated 90°".
+    fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if self.scale != 1.0 {
+            parts.push(format!("scaled ×{}", self.scale));
+        }
+        match (self.flip_x, self.flip_y) {
+            (true, true) => parts.push("mirrored in x and y".to_string()),
+            (true, false) => parts.push("mirrored in x".to_string()),
+            (false, true) => parts.push("mirrored in y".to_string()),
+            (false, false) => {}
+        }
+        if self.quarter_turns % 4 != 0 {
+            parts.push(format!(
+                "rotated {}°",
+                90 * u32::from(self.quarter_turns % 4)
+            ));
+        }
+        parts.join(", ")
+    }
+}
+
+/// Smallest and largest import scale: a millionth to a million.
+pub const SCALE_RANGE: (f64, f64) = (1e-6, 1e6);
+
+/// Finest and coarsest curve tolerance an import accepts (0.1 µm to 1 mm).
+pub const TOLERANCE_RANGE_MM: (f64, f64) = (1e-4, 1.0);
+
+/// How the host asks for a file to be read: its units, placement and curve tolerance. Kept
+/// with the file for the session and echoed in its summary; never part of a profile.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImportSettings {
+    /// Units of the file's coordinates; absent uses what the file declares (or the assumed
+    /// millimetres). Ignored for formats whose units are exact ([`units_settable`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub units: Option<Unit>,
+    #[serde(flatten)]
+    pub placement: Placement,
+    pub tolerance_mm: f64,
+}
+
+impl Default for ImportSettings {
+    fn default() -> Self {
+        Self {
+            units: None,
+            placement: Placement::default(),
+            tolerance_mm: DEFAULT_TOLERANCE_MM,
+        }
+    }
+}
+
+impl ImportSettings {
+    /// The read options these settings make, or why they are out of range.
+    pub fn read_options(&self) -> Result<ReadOptions, String> {
+        let s = self.placement.scale;
+        if !(s.is_finite() && (SCALE_RANGE.0..=SCALE_RANGE.1).contains(&s)) {
+            return Err(format!(
+                "import scale {s} is outside {} to {}",
+                SCALE_RANGE.0, SCALE_RANGE.1
+            ));
+        }
+        let t = self.tolerance_mm;
+        if !(t.is_finite() && (TOLERANCE_RANGE_MM.0..=TOLERANCE_RANGE_MM.1).contains(&t)) {
+            return Err(format!(
+                "curve tolerance {t} mm is outside {} to {} mm",
+                TOLERANCE_RANGE_MM.0, TOLERANCE_RANGE_MM.1
+            ));
+        }
+        Ok(ReadOptions {
+            tolerance_mm: t,
+            units: self.units,
+            placement: Placement {
+                quarter_turns: self.placement.quarter_turns % 4,
+                ..self.placement
+            },
+            ..ReadOptions::default()
+        })
     }
 }
 
@@ -317,8 +459,48 @@ pub fn read_as(
             message: CANCELLED.into(),
         });
     }
+    if opts.units.is_some() && !units_settable(format) {
+        doc.diagnostics.push(Diagnostic::warning(
+            "source.units_fixed",
+            format!(
+                "{} units are exact and cannot be set; use the import scale instead",
+                format_name(format)
+            ),
+        ));
+    }
+    place(&mut doc, &opts.placement);
     drop_out_of_range(&mut doc);
     Ok(doc)
+}
+
+/// Apply an import's placement to everything read, before the range check (a placement
+/// may bring a mis-scaled file into range, or take one out of it).
+fn place(doc: &mut SourceDocument, placement: &Placement) {
+    let xf = placement.affine();
+    if xf.is_identity() {
+        return;
+    }
+    let factor = xf.scale_factor();
+    for layer in &mut doc.layers {
+        for prim in &mut layer.primitives {
+            match prim {
+                Primitive::Path { pline, width } => {
+                    // A similarity: arcs stay exact and the tolerance is never used.
+                    *pline = affine::transform_pline(pline, &xf, DEFAULT_TOLERANCE_MM);
+                    *width = width.map(|w| w * factor);
+                }
+                Primitive::Hatch { loops, .. } => {
+                    for l in loops.iter_mut() {
+                        *l = affine::transform_pline(l, &xf, DEFAULT_TOLERANCE_MM);
+                    }
+                }
+            }
+        }
+    }
+    doc.diagnostics.push(Diagnostic::info(
+        "source.placement",
+        format!("placed {} about the file's origin", placement.describe()),
+    ));
 }
 
 /// Whether every vertex of `p` is finite and within [`MAX_COORDINATE_MM`] of the origin.

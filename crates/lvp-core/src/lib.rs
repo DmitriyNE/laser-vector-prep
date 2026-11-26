@@ -5,6 +5,7 @@
 //! measured in document coordinates (counter-clockwise positive, +y up) unless a function
 //! says otherwise (DXF entities use degrees).
 
+pub mod affine;
 pub mod arc;
 pub mod cancel;
 pub mod diag;

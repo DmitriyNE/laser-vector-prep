@@ -458,7 +458,7 @@ impl<'a> Reader<'a> {
             opts,
             diags: Vec::new(),
             format: None,
-            scale: None,
+            scale: opts.units.map(|u| u.to_mm(1.0)),
             units_declared: None,
             macros: BTreeMap::new(),
             apertures: BTreeMap::new(),
@@ -489,6 +489,14 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The file states its units; units set at import win.
+    fn declare_units(&mut self, unit: Unit) {
+        self.units_declared = Some(unit);
+        if self.opts.units.is_none() {
+            self.scale = Some(unit.to_mm(1.0));
+        }
+    }
+
     fn scale(&mut self) -> f64 {
         if let Some(s) = self.scale {
             return s;
@@ -496,7 +504,7 @@ impl<'a> Reader<'a> {
         let unit = self.opts.assume_units;
         self.diags.push(Diagnostic::warning(
             "gerber.no_units",
-            format!("file declares no units (MO); assuming {unit:?}"),
+            format!("file declares no units (MO); assuming {}", unit.symbol()),
         ));
         let s = unit.to_mm(1.0);
         self.scale = Some(s);
@@ -624,8 +632,7 @@ impl<'a> Reader<'a> {
                     "IN" => Unit::Inch,
                     other => return Err(format!("unknown unit {other:?} in MO")),
                 };
-                self.units_declared = Some(unit);
-                self.scale = Some(unit.to_mm(1.0));
+                self.declare_units(unit);
             }
             "AD" => self.aperture_define(rest)?,
             "AM" => {
@@ -972,16 +979,14 @@ impl<'a> Reader<'a> {
             ),
             70 => {
                 self.warn_once("gerber.deprecated", "G70 (inches) is deprecated; use MO");
-                self.units_declared = Some(Unit::Inch);
-                self.scale = Some(Unit::Inch.to_mm(1.0));
+                self.declare_units(Unit::Inch);
             }
             71 => {
                 self.warn_once(
                     "gerber.deprecated",
                     "G71 (millimetres) is deprecated; use MO",
                 );
-                self.units_declared = Some(Unit::Millimetre);
-                self.scale = Some(1.0);
+                self.declare_units(Unit::Millimetre);
             }
             90 => self.warn_once(
                 "gerber.deprecated",
@@ -1274,6 +1279,16 @@ impl<'a> Reader<'a> {
             self.warn_once("gerber.incomplete_boolean", INCOMPLETE_BOOLEAN);
         }
         let units = self.units_declared;
+        if let Some(set) = self.opts.units {
+            self.diags.push(Diagnostic::info(
+                "gerber.units_set",
+                format!(
+                    "units set to {}; the file declares {}",
+                    set.symbol(),
+                    units.map_or("none", Unit::symbol)
+                ),
+            ));
+        }
         let function = self.function.take();
         Ok(SourceDocument {
             format: SourceFormat::Gerber,
@@ -1716,5 +1731,24 @@ mod tests {
         let b = r.bounds().unwrap();
         assert!((b.min.x - (25.4 - 1.27)).abs() < 1e-9, "{b:?}");
         assert!((r.area() - PI * 1.27 * 1.27).abs() < 1e-6);
+    }
+
+    #[test]
+    fn set_units_win_over_mo_and_missing_units() {
+        let opts = ReadOptions {
+            units: Some(Unit::Millimetre),
+            ..ReadOptions::default()
+        };
+        for g in [
+            "%FSLAX24Y24*%\n%MOIN*%\n%ADD10C,0.1*%\nD10*X10000Y0D03*\nM02*",
+            "%FSLAX24Y24*%\n%ADD10C,0.1*%\nD10*X10000Y0D03*\nM02*",
+            "%FSLAX24Y24*%\nG70*\n%ADD10C,0.1*%\nD10*X10000Y0D03*\nM02*",
+        ] {
+            let doc = read_bytes("t.gbr", g.as_bytes(), &opts).unwrap();
+            let b = layer_region(&doc).bounds().unwrap();
+            assert!((b.min.x - 0.95).abs() < 1e-9, "{g}: {b:?}");
+            assert!(doc.diagnostics.iter().any(|d| d.code == "gerber.units_set"));
+            assert!(!doc.diagnostics.iter().any(|d| d.code == "gerber.no_units"));
+        }
     }
 }

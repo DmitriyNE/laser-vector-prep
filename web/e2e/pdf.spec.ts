@@ -20,7 +20,7 @@ test("a PDF exported by the app imports back as one colour layer per group", asy
   await expect(page.locator(".source .format")).toHaveText(["DXF", "PDF"]);
   const pdfSource = page.locator(".source").nth(1);
   await expect(pdfSource.locator("li .name")).toHaveText(["#0000ff", "#ff0000"]);
-  await expect(pdfSource.locator(".meta").first()).toContainText("Point");
+  await expect(pdfSource.locator(".meta .units").first()).toHaveText("pt");
   // Blue carries the copper fill's closed rings and open gap-fill centrelines, one to one.
   const copper = before.passes[0]!;
   await expect(pdfSource.locator("li").first().locator(".name")).toHaveAttribute("title", new RegExp(`\\b${copper.closed} closed, ${copper.open} open`));

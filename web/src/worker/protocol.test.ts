@@ -11,7 +11,7 @@ describe("worker protocol", () => {
 
   it("transfers file bytes and nothing else", () => {
     const bytes = new Uint8Array([1, 2, 3]);
-    expect(transferables({ kind: "addSource", name: "a.dxf", bytes, epoch: 1 })).toEqual([bytes.buffer]);
+    expect(transferables({ kind: "addSource", name: "a.dxf", bytes, settings: { scale: 1, flipX: false, flipY: false, quarterTurns: 0, toleranceMm: 0.001 }, epoch: 1 })).toEqual([bytes.buffer]);
     expect(transferables({ kind: "evaluate", epoch: 2 })).toEqual([]);
     expect(transferables({ kind: "previewPass", id: "p" })).toEqual([]);
   });

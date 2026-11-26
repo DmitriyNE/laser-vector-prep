@@ -13,6 +13,7 @@ use std::f64::consts::TAU;
 
 use cavalier_contours::polyline::{PlineSource, PlineSourceMut};
 
+use crate::affine::{Affine, transform_pline};
 use crate::arc::Arc;
 use crate::diag::{Diagnostic, Severity};
 use crate::geom::Point;
@@ -239,124 +240,6 @@ struct Block {
 }
 
 // ---------------------------------------------------------------------------------------
-// Affine transforms
-
-/// `x' = a x + c y + e`, `y' = b x + d y + f`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Xf {
-    a: f64,
-    b: f64,
-    c: f64,
-    d: f64,
-    e: f64,
-    f: f64,
-}
-
-impl Xf {
-    const IDENTITY: Xf = Xf {
-        a: 1.0,
-        b: 0.0,
-        c: 0.0,
-        d: 1.0,
-        e: 0.0,
-        f: 0.0,
-    };
-
-    fn translate(dx: f64, dy: f64) -> Xf {
-        Xf {
-            e: dx,
-            f: dy,
-            ..Xf::IDENTITY
-        }
-    }
-
-    fn scale(sx: f64, sy: f64) -> Xf {
-        Xf {
-            a: sx,
-            d: sy,
-            ..Xf::IDENTITY
-        }
-    }
-
-    fn rotate(rad: f64) -> Xf {
-        let (s, c) = rad.sin_cos();
-        Xf {
-            a: c,
-            b: s,
-            c: -s,
-            d: c,
-            e: 0.0,
-            f: 0.0,
-        }
-    }
-
-    fn apply(&self, p: Point) -> Point {
-        Point::new(
-            self.a * p.x + self.c * p.y + self.e,
-            self.b * p.x + self.d * p.y + self.f,
-        )
-    }
-
-    /// `self` first, then `outer`.
-    fn then(&self, outer: &Xf) -> Xf {
-        Xf {
-            a: outer.a * self.a + outer.c * self.b,
-            b: outer.b * self.a + outer.d * self.b,
-            c: outer.a * self.c + outer.c * self.d,
-            d: outer.b * self.c + outer.d * self.d,
-            e: outer.a * self.e + outer.c * self.f + outer.e,
-            f: outer.b * self.e + outer.d * self.f + outer.f,
-        }
-    }
-
-    fn det(&self) -> f64 {
-        self.a * self.d - self.b * self.c
-    }
-
-    /// Uniform scale factor (geometric mean of the singular values).
-    fn scale_factor(&self) -> f64 {
-        self.det().abs().sqrt()
-    }
-
-    /// Rotation + uniform scale + optional mirror: arcs stay arcs.
-    fn is_similarity(&self) -> bool {
-        let c1 = self.a * self.a + self.b * self.b;
-        let c2 = self.c * self.c + self.d * self.d;
-        let dot = self.a * self.c + self.b * self.d;
-        let s = c1.max(c2).max(1e-300);
-        (c1 - c2).abs() <= 1e-9 * s && dot.abs() <= 1e-9 * s
-    }
-}
-
-fn transform_pline(p: &Pline, xf: &Xf, tolerance_mm: f64) -> Pline {
-    if *xf == Xf::IDENTITY {
-        return p.clone();
-    }
-    let mut out = if p.is_closed() {
-        Pline::new_closed()
-    } else {
-        Pline::new()
-    };
-    if xf.is_similarity() {
-        let flip = if xf.det() < 0.0 { -1.0 } else { 1.0 };
-        for v in p.iter_vertexes() {
-            let q = xf.apply(Point::new(v.x, v.y));
-            out.add(q.x, q.y, v.bulge * flip);
-        }
-    } else {
-        // Non-uniform scale turns arcs into ellipses: flatten first, in source units.
-        let tol = tolerance_mm / xf.scale_factor().max(1e-12);
-        if let Ok(pts) = pline::flatten(p, tol) {
-            for q in pts {
-                let t = xf.apply(q);
-                out.add(t.x, t.y, 0.0);
-            }
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------------------
 // Curve evaluation helpers
 
 /// Adaptive flattening of a parametric curve on `[t0, t1]` within `tol`.
@@ -482,7 +365,7 @@ impl Converter<'_> {
     fn convert(
         &mut self,
         raw: &RawEntity,
-        xf: &Xf,
+        xf: &Affine,
         layer_override: Option<&str>,
         depth: usize,
         out: &mut Vec<(String, Primitive)>,
@@ -509,7 +392,7 @@ impl Converter<'_> {
     fn convert_entity(
         &mut self,
         raw: &RawEntity,
-        xf: &Xf,
+        xf: &Affine,
         layer_override: Option<&str>,
         depth: usize,
         out: &mut Vec<(String, Primitive)>,
@@ -525,7 +408,7 @@ impl Converter<'_> {
         };
         // Entities with a flipped extrusion direction live in a mirrored OCS.
         let xf = if raw.f(230).is_some_and(|z| z < 0.0) {
-            Xf::scale(-1.0, 1.0).then(xf)
+            Affine::scale(-1.0, 1.0).then(xf)
         } else {
             *xf
         };
@@ -1094,7 +977,7 @@ impl Converter<'_> {
     fn insert(
         &mut self,
         raw: &RawEntity,
-        xf: &Xf,
+        xf: &Affine,
         layer: &str,
         depth: usize,
         out: &mut Vec<(String, Primitive)>,
@@ -1146,11 +1029,11 @@ impl Converter<'_> {
                 if !self.budget.spend(1) {
                     return;
                 }
-                let local = Xf::translate(-block.base.x, -block.base.y)
-                    .then(&Xf::scale(sx, sy))
-                    .then(&Xf::translate(c as f64 * col_sp, r as f64 * row_sp))
-                    .then(&Xf::rotate(rot))
-                    .then(&Xf::translate(at.x, at.y))
+                let local = Affine::translate(-block.base.x, -block.base.y)
+                    .then(&Affine::scale(sx, sy))
+                    .then(&Affine::translate(c as f64 * col_sp, r as f64 * row_sp))
+                    .then(&Affine::rotate(rot))
+                    .then(&Affine::translate(at.x, at.y))
                     .then(xf);
                 for e in &block.entities {
                     self.convert(e, &local, Some(layer), depth + 1, out);
@@ -1304,41 +1187,54 @@ pub fn read_str(text: &str, opts: &ReadOptions) -> Result<DxfDocument, DxfReadEr
         .and_then(|v| v.iter().find(|p| p.code == 70))
         .and_then(|p| p.value.parse::<i64>().ok());
     let units = match insunits {
-        None => {
-            diagnostics.push(Diagnostic::warning(
-                "dxf.units_missing",
-                format!(
-                    "file declares no units ($INSUNITS); assuming {:?}",
-                    opts.assume_units
-                ),
-            ));
-            None
-        }
+        None => None,
         Some(code) => match Unit::from_dxf_insunits(code) {
-            Ok(Some(u)) => Some(u),
-            Ok(None) => {
-                diagnostics.push(Diagnostic::warning(
-                    "dxf.units_missing",
-                    format!(
-                        "file is unitless ($INSUNITS 0); assuming {:?}",
-                        opts.assume_units
-                    ),
-                ));
-                None
-            }
+            Ok(u) => u,
             Err(code) => {
-                diagnostics.push(Diagnostic::warning(
-                    "dxf.units_unknown",
-                    format!(
-                        "unsupported $INSUNITS code {code}; assuming {:?}",
-                        opts.assume_units
-                    ),
-                ));
+                if opts.units.is_none() {
+                    diagnostics.push(Diagnostic::warning(
+                        "dxf.units_unknown",
+                        format!(
+                            "unsupported $INSUNITS code {code}; assuming {}",
+                            opts.assume_units.symbol()
+                        ),
+                    ));
+                }
                 None
             }
         },
     };
-    let scale = units.unwrap_or(opts.assume_units).mm_per_unit();
+    match (opts.units, units) {
+        (Some(set), declared) => diagnostics.push(Diagnostic::info(
+            "dxf.units_set",
+            format!(
+                "units set to {}; the file declares {}",
+                set.symbol(),
+                declared.map_or("none", Unit::symbol)
+            ),
+        )),
+        (None, None) if !matches!(insunits, Some(c) if Unit::from_dxf_insunits(c).is_err()) => {
+            diagnostics.push(Diagnostic::warning(
+                "dxf.units_missing",
+                match insunits {
+                    Some(_) => format!(
+                        "file is unitless ($INSUNITS 0); assuming {}",
+                        opts.assume_units.symbol()
+                    ),
+                    None => format!(
+                        "file declares no units ($INSUNITS); assuming {}",
+                        opts.assume_units.symbol()
+                    ),
+                },
+            ))
+        }
+        _ => {}
+    }
+    let scale = opts
+        .units
+        .or(units)
+        .unwrap_or(opts.assume_units)
+        .mm_per_unit();
 
     // Layer table.
     let mut layer_colors: BTreeMap<String, Option<i16>> = BTreeMap::new();
@@ -1388,7 +1284,7 @@ pub fn read_str(text: &str, opts: &ReadOptions) -> Result<DxfDocument, DxfReadEr
     let mut placed: Vec<(String, Primitive)> = Vec::new();
     if let Some(esec) = secs.iter().find(|s| s.name == "ENTITIES") {
         for e in group_entities(esec.pairs) {
-            conv.convert(&e, &Xf::IDENTITY, None, 0, &mut placed);
+            conv.convert(&e, &Affine::IDENTITY, None, 0, &mut placed);
             if conv.budget.exhausted() {
                 return Err(DxfReadError::TooLarge);
             }
@@ -1445,7 +1341,7 @@ pub fn read_str(text: &str, opts: &ReadOptions) -> Result<DxfDocument, DxfReadEr
     diagnostics.extend(conv.diagnostics);
 
     // Assemble layers, converting to millimetres.
-    let unit_xf = Xf::scale(scale, scale);
+    let unit_xf = Affine::scale(scale, scale);
     let mut by_name: BTreeMap<String, SourceLayer> = layer_colors
         .iter()
         .map(|(name, color)| {
@@ -1789,12 +1685,30 @@ mod tests {
                 .iter()
                 .any(|d| d.code == "dxf.units_missing")
         );
-        let feet = read(&dxf("  9\n$INSUNITS\n 70\n2\n", "", ""));
+        let miles = read(&dxf("  9\n$INSUNITS\n 70\n3\n", "", ""));
         assert!(
-            feet.diagnostics
+            miles
+                .diagnostics
                 .iter()
                 .any(|d| d.code == "dxf.units_unknown")
         );
+        let feet = read(&dxf("  9\n$INSUNITS\n 70\n2\n", "", ""));
+        assert_eq!(feet.units, Some(Unit::Foot));
+    }
+
+    #[test]
+    fn set_units_override_what_the_file_declares() {
+        let line = "  0\nLINE\n  8\nA\n 10\n0\n 20\n0\n 11\n1\n 21\n0\n";
+        let opts = ReadOptions {
+            units: Some(Unit::Inch),
+            ..ReadOptions::default()
+        };
+        for header in ["", "  9\n$INSUNITS\n 70\n4\n", "  9\n$INSUNITS\n 70\n3\n"] {
+            let doc = read_str(&dxf(header, "", line), &opts).unwrap();
+            assert!((pline::length(paths(&doc, "A")[0].0) - 25.4).abs() < 1e-9);
+            let codes: Vec<_> = doc.diagnostics.iter().map(|d| d.code).collect();
+            assert_eq!(codes, ["dxf.units_set"], "{header:?}");
+        }
     }
 
     #[test]

@@ -355,7 +355,9 @@ fn unit_name(u: Unit) -> &'static str {
         Unit::Metre => "m",
         Unit::Inch => "in",
         Unit::Mil => "mil",
+        Unit::Foot => "ft",
         Unit::Point => "pt",
+        Unit::Pixel => "px",
     }
 }
 

@@ -53,7 +53,9 @@ fn scan(doc: &roxmltree::Document<'_>) -> Scan {
             "mm" => Some(Unit::Millimetre),
             "cm" => Some(Unit::Centimetre),
             "in" => Some(Unit::Inch),
-            "" | "px" => {
+            "pt" => Some(Unit::Point),
+            "px" => Some(Unit::Pixel),
+            "" => {
                 s.unitless = true;
                 None
             }
@@ -83,10 +85,15 @@ fn scan(doc: &roxmltree::Document<'_>) -> Scan {
 
 /// Flatten a tiny-skia path (already in absolute px coordinates) into polylines in mm.
 /// `height_px` flips y so the drawing is y-up; Béziers that are circular arcs become exact
-/// arcs, the others are flattened within `tol_mm`.
-fn flatten_path(path: &tiny_skia_path::Path, height_px: f64, tol_mm: f64) -> Vec<(Pline, bool)> {
+/// arcs, the others are flattened within `tol_mm`. A px is `mm_per_px` millimetres.
+fn flatten_path(
+    path: &tiny_skia_path::Path,
+    height_px: f64,
+    mm_per_px: f64,
+    tol_mm: f64,
+) -> Vec<(Pline, bool)> {
     let to_mm = |p: tiny_skia_path::Point| {
-        Point::new(p.x as f64 * MM_PER_PX, (height_px - p.y as f64) * MM_PER_PX)
+        Point::new(p.x as f64 * mm_per_px, (height_px - p.y as f64) * mm_per_px)
     };
     let mut out: Vec<(Pline, bool)> = Vec::new();
     // Points with the bulge of the segment that starts at them.
@@ -164,6 +171,8 @@ fn scale_of(t: tiny_skia_path::Transform) -> f64 {
 struct Walker<'a> {
     tol_mm: f64,
     height_px: f64,
+    /// Millimetres per px: 25.4/96 unless the import set the units.
+    mm_per_px: f64,
     diags: Vec<Diagnostic>,
     counts: Counts,
     budget: Budget,
@@ -232,13 +241,14 @@ impl Walker<'_> {
                         .fill()
                         .map(|f| f.rule())
                         .unwrap_or(usvg::FillRule::NonZero);
-                    let loops: Vec<Pline> = flatten_path(&data, self.height_px, self.tol_mm)
-                        .into_iter()
-                        .map(|(mut l, _)| {
-                            l.set_is_closed(true);
-                            l
-                        })
-                        .collect();
+                    let loops: Vec<Pline> =
+                        flatten_path(&data, self.height_px, self.mm_per_px, self.tol_mm)
+                            .into_iter()
+                            .map(|(mut l, _)| {
+                                l.set_is_closed(true);
+                                l
+                            })
+                            .collect();
                     let vertices = loops.iter().map(|l| l.vertex_count()).sum::<usize>();
                     if !self.budget.boolean(vertices + region_vertices(&region)) {
                         return region;
@@ -297,7 +307,7 @@ impl Walker<'_> {
         let Some(data) = p.data().clone().transform(p.abs_transform()) else {
             return;
         };
-        let parts = flatten_path(&data, self.height_px, self.tol_mm);
+        let parts = flatten_path(&data, self.height_px, self.mm_per_px, self.tol_mm);
         if parts.is_empty() {
             return;
         }
@@ -352,7 +362,7 @@ impl Walker<'_> {
             }
         }
         if let Some(stroke) = p.stroke() {
-            let width = stroke.width().get() as f64 * scale_of(p.abs_transform()) * MM_PER_PX;
+            let width = stroke.width().get() as f64 * scale_of(p.abs_transform()) * self.mm_per_px;
             if width > 0.0 {
                 if !matches!(stroke.paint(), usvg::Paint::Color(_)) {
                     self.counts.non_solid_paint += 1;
@@ -426,11 +436,36 @@ pub fn read_bytes(
     let tree = usvg::Tree::from_xmltree(&xml, &options).map_err(|e| err(format!("{e}")))?;
     let height_px = tree.size().height() as f64;
     let tol_mm = opts.tolerance_mm.max(1e-6);
+    // Units set at import say what the root size's unit is (px when it has none).
+    let root_unit = scanned.units.or(scanned.unitless.then_some(Unit::Pixel));
+    let mut diags = Vec::new();
+    let mm_per_px = match (opts.units, root_unit) {
+        (Some(set), Some(root)) => {
+            diags.push(Diagnostic::info(
+                "svg.units_set",
+                format!(
+                    "units set to {}; the root size is in {}",
+                    set.symbol(),
+                    root.symbol()
+                ),
+            ));
+            MM_PER_PX * set.mm_per_unit() / root.mm_per_unit()
+        }
+        (Some(_), None) => {
+            diags.push(Diagnostic::warning(
+                "svg.units_unsettable",
+                "the root size's unit is not mm, cm, in, pt or px; the units set at import are not applied",
+            ));
+            MM_PER_PX
+        }
+        (None, _) => MM_PER_PX,
+    };
 
     let mut walker = Walker {
         tol_mm,
         height_px,
-        diags: Vec::new(),
+        mm_per_px,
+        diags,
         counts: Counts::default(),
         budget: Budget::new(opts.max_work),
         layers: Vec::new(),
@@ -563,7 +598,7 @@ pub fn read_bytes(
             ),
         ));
     }
-    if scanned.unitless {
+    if scanned.unitless && opts.units.is_none() {
         diags.push(Diagnostic::info(
             "svg.px_units",
             "the root size has no unit; 1 user unit = 1 CSS px = 25.4/96 mm",
@@ -683,6 +718,32 @@ mod tests {
                 .iter()
                 .any(|d| d.severity == crate::diag::Severity::Error)
         );
+    }
+
+    #[test]
+    fn set_units_say_what_the_root_size_unit_is() {
+        let unitless = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" viewBox="0 0 100 50"><rect width="10" height="5"/></svg>"#;
+        let mm = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><rect width="10" height="5"/></svg>"#;
+        let at = |svg: &str, units: Option<Unit>| {
+            let opts = ReadOptions {
+                units,
+                ..ReadOptions::default()
+            };
+            let doc = read_bytes("t.svg", svg.as_bytes(), &opts).unwrap();
+            let b = region_of(&doc.layers[0]).bounds().unwrap();
+            (b.max.x - b.min.x, doc)
+        };
+        let (w, _) = at(unitless, None);
+        assert!((w - 10.0 * MM_PER_PX).abs() < 1e-6, "{w}");
+        // Illustrator's px are points; some CAD exports write millimetres without a unit.
+        let (w, _) = at(unitless, Some(Unit::Point));
+        assert!((w - 10.0 * 25.4 / 72.0).abs() < 1e-5, "{w}");
+        let (w, doc) = at(unitless, Some(Unit::Millimetre));
+        assert!((w - 10.0).abs() < 1e-4, "{w}");
+        assert!(doc.diagnostics.iter().any(|d| d.code == "svg.units_set"));
+        assert!(!doc.diagnostics.iter().any(|d| d.code == "svg.px_units"));
+        let (w, _) = at(mm, Some(Unit::Inch));
+        assert!((w - 254.0).abs() < 1e-3, "{w}");
     }
 
     #[test]

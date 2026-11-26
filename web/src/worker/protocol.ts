@@ -1,15 +1,15 @@
 // Message types between the main thread and the geometry worker. Small structured data
 // travels as parsed JSON objects; geometry and files as transferable typed arrays.
 
-import type { BindingsSummary, Diagnostic, EvaluationSummary, GroupPdf, Heatmap, OrderPreview, Preview, Profile, SourceSummary } from "../core/types.js";
+import type { BindingsSummary, Diagnostic, EvaluationSummary, GroupPdf, Heatmap, ImportSettings, OrderPreview, Preview, Profile, SourceSummary } from "../core/types.js";
 
 export type Payload =
   | { kind: "version" }
   | { kind: "threads" }
   | { kind: "presets" }
   | { kind: "control" }
-  | { kind: "addSource"; name: string; bytes: Uint8Array; epoch: number }
-  | { kind: "replaceSource"; index: number; bytes: Uint8Array; epoch: number }
+  | { kind: "addSource"; name: string; bytes: Uint8Array; settings: ImportSettings; epoch: number }
+  | { kind: "replaceSource"; index: number; bytes: Uint8Array; settings: ImportSettings; epoch: number }
   | { kind: "acceptedExtensions" }
   | { kind: "removeSource"; index: number }
   | { kind: "sources" }

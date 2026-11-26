@@ -6,6 +6,7 @@ import type {
   BindingsSummary,
   EvaluationSummary,
   Diagnostic,
+  ImportSettings,
   MatchRule,
   Operand,
   OrderPreview,
@@ -84,6 +85,9 @@ export class ProjectStore {
   bindings: BindingsSummary = $state({ bindings: [], unboundLayers: [] });
   evaluating = $state(false);
   importing = $state(false);
+  /** Chord tolerance of curves flattened at import (mm): one setting for every file, kept
+   * for the session like the files themselves. */
+  importToleranceMm = $state(0.001);
   /** Bumps whenever preview geometry may have changed. */
   previewRevision = $state(0);
 
@@ -128,8 +132,9 @@ export class ProjectStore {
   #evalEpoch = 0;
   #importEpoch = 0;
   #debounce: ReturnType<typeof setTimeout> | undefined;
-  /** Imported files, kept (in memory only) so sources can be re-imported after a crash. */
-  #files: File[] = [];
+  /** Imported files with their import settings, kept (in memory only) so a source can be
+   * read again with other settings, and every source after a crash. */
+  #files: { file: File; settings: ImportSettings }[] = [];
   /** The profile after each edit (JSON), for undo and redo; `#at` is the current entry. */
   #history: string[] = [];
   #at = 0;
@@ -177,15 +182,66 @@ export class ProjectStore {
         this.#importEpoch = epoch;
         try {
           const bytes = new Uint8Array(await f.arrayBuffer());
-          const summary = await this.worker.call({ kind: "addSource", name: f.name, bytes, epoch });
+          const settings = this.#defaultSettings();
+          const summary = await this.worker.call({ kind: "addSource", name: f.name, bytes, settings, epoch });
           this.sources = [...this.sources, summary];
-          this.#files.push(f);
+          this.#files.push({ file: f, settings });
         } catch (e) {
           if (e instanceof Cancelled) {
             this.notice = `Import of ${f.name} cancelled.`;
             break;
           }
           this.error = `${f.name}: ${e instanceof Error ? e.message : String(e)}`;
+        }
+      }
+    } finally {
+      this.#importEpoch = 0;
+      this.importing = false;
+    }
+    await this.evaluate();
+  }
+
+  #defaultSettings(): ImportSettings {
+    return { scale: 1, flipX: false, flipY: false, quarterTurns: 0, toleranceMm: this.importToleranceMm };
+  }
+
+  /** Read source `index` again with changed import settings (units, scale, mirror,
+   * rotation); its name, and so every mapping onto it, stays. */
+  async setImportSettings(index: number, patch: Partial<ImportSettings>) {
+    const entry = this.#files[index];
+    if (!entry) return;
+    const settings: ImportSettings = { ...entry.settings, ...patch };
+    if (settings.units === undefined) delete settings.units;
+    await this.#reread([[index, settings]]);
+  }
+
+  /** Change the import curve tolerance and read every source again with it. */
+  async setImportTolerance(mm: number) {
+    if (!(mm > 0) || mm === this.importToleranceMm) return;
+    this.importToleranceMm = mm;
+    await this.#reread(this.#files.map((f, i) => [i, { ...f.settings, toleranceMm: mm }]));
+  }
+
+  async #reread(jobs: [number, ImportSettings][]) {
+    this.importing = true;
+    this.notice = null;
+    try {
+      for (const [index, settings] of jobs) {
+        const entry = this.#files[index];
+        if (!entry) continue;
+        const epoch = this.worker.nextEpoch();
+        this.#importEpoch = epoch;
+        try {
+          const bytes = new Uint8Array(await entry.file.arrayBuffer());
+          const summary = await this.worker.call({ kind: "replaceSource", index, bytes, settings, epoch });
+          this.sources = this.sources.map((s) => (s.index === index ? summary : s));
+          entry.settings = settings;
+        } catch (e) {
+          if (e instanceof Cancelled) {
+            this.notice = `Import of ${entry.file.name} cancelled.`;
+            break;
+          }
+          this.error = `${entry.file.name}: ${e instanceof Error ? e.message : String(e)}`;
         }
       }
     } finally {
@@ -211,12 +267,12 @@ export class ProjectStore {
     this.sources = [];
     this.evaluation = null;
     this.bindings = { bindings: [], unboundLayers: [] };
-    for (const f of files) {
+    for (const { file, settings } of files) {
       try {
-        const bytes = new Uint8Array(await f.arrayBuffer());
+        const bytes = new Uint8Array(await file.arrayBuffer());
         const epoch = this.worker.nextEpoch();
-        this.sources = [...this.sources, await this.worker.call({ kind: "addSource", name: f.name, bytes, epoch })];
-        this.#files.push(f);
+        this.sources = [...this.sources, await this.worker.call({ kind: "addSource", name: file.name, bytes, settings, epoch })];
+        this.#files.push({ file, settings });
       } catch {
         // keep going; the diagnostics panel shows what is missing
       }

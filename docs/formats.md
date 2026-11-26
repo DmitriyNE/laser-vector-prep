@@ -4,7 +4,7 @@ What each reader understands, what it reports instead of reading, and what each 
 writes. Everything is converted to millimetres on import. Anything outside a reader's
 subset is reported in the Diagnostics panel; nothing is dropped silently. Requirements are
 in [`spec.md`](spec.md) §4 and §8; design choices in
-[`engineering/decisions.md`](engineering/decisions.md) (D14, D22, D23).
+[`engineering/decisions.md`](engineering/decisions.md) (D14, D22, D23, D42).
 
 ## Curves
 
@@ -42,6 +42,25 @@ come within a few nanometres of each other can occasionally not be resolved comp
 the reader then warns that part of the layer was left out instead of dropping it
 silently.
 
+## Import settings
+
+Each imported file is read with its own settings, which last for the session (like the
+file) and are never part of a profile (D42). Changing one reads the file again; mappings
+onto it stay.
+
+- **Units** (DXF, Gerber, SVG): what the file's coordinates are in, overriding what it
+  declares. A DXF may declare none (`$INSUNITS` arrived in R2000) or the wrong ones (a
+  millimetre drawing made on an inch template); old Gerber files may lack `MO`; an SVG root
+  size without a unit is CSS pixels at 96 per inch, but Illustrator's pixels are points
+  and some CAD programs write millimetres. For SVG the choice is the unit of the root
+  size. PDF points, GDSII database units and IPC-2581 units are exact and cannot be set.
+- **Placement**: a scale (a 2:1 drawing, a PDF printed to fit), mirroring in x and y, and
+  counter-clockwise quarter turns, applied in that order about the file's origin before
+  any layer sees the geometry. Files placed alike stay registered with each other. Arcs
+  stay exact; stroke widths scale with the drawing.
+- **Curve tolerance**: one setting for every file (1 µm by default), the chord tolerance
+  for ellipses, splines and Béziers that are not circular.
+
 Paths stay as the file draws them. Outlines that CAD draws as separate lines and arcs
 (DXF pads and cut-outs, KiCad's Gerber profiles) become closed loops in the layer graph:
 a region layer reads pieces whose ends coincide as the loop they form, and a **heal
@@ -62,7 +81,7 @@ A layer may also carry a declared **function** (Gerber X2 `TF.FileFunction`, IPC
 | SOLID, TRACE | Filled quadrilaterals. |
 | REGION | Planar regions from the ACIS text DXF R13 to R2010 embed (SAT 1.x to 7.x): each face a filled area, straight and circular edges exact, elliptic ones flattened. Regions DXF 2013 and later store in binary (ACDSDATA) are reported, not read. |
 | INSERT | Blocks expanded with scale, rotation and translation; entities on layer 0 inherit the insert's layer. Non-uniform scale flattens arcs (warning). Depth limited to 32. |
-| `$INSUNITS` | in, mm, cm, m, mil, µm. Unitless files use the assumed unit (mm), reported. |
+| `$INSUNITS` | in, ft, mm, cm, m, mil, µm. Unitless files use the assumed unit (mm), reported; the import's units override either. |
 
 Reported instead of read: BODY, 3DSOLID, SURFACE and proxy entities, and REGIONs that
 cannot be read (error: ACIS geometry, explode it in CAD), MESH and polyface or 3D POLYLINE (warning), TEXT, MTEXT,
@@ -74,7 +93,7 @@ One layer per file, named after the file.
 
 | Read | Notes |
 |---|---|
-| `%FS` `%MO` | Leading or trailing zero omission, absolute or incremental, mm or in. |
+| `%FS` `%MO` | Leading or trailing zero omission, absolute or incremental, mm or in (the import's units override `MO`). |
 | Apertures C, R, O, P | With optional round holes. |
 | Aperture macros | Variables, arithmetic, primitives 1, 2/20, 4, 5, 6, 7, 21, 22, exposure off. |
 | D01 / D02 / D03 | Draws are chained into polylines; a chain that returns to its start is a closed contour. |
@@ -93,7 +112,7 @@ missing units or end of file.
 
 | Read | Notes |
 |---|---|
-| Units | Root `width`/`height` in mm, cm or in with the viewBox mapping; unitless or px uses 96 px per inch (reported). |
+| Units | Root `width`/`height` in mm, cm, in, pt or px with the viewBox mapping; unitless uses 96 px per inch (reported). The import's units say what the root size's unit is. |
 | Layers | Each named top-level group is a layer, named by its Inkscape label or id; loose elements go to a layer named after the file. |
 | Shapes and paths | All SVG shapes and path commands. Curves that are circular arcs (circles, rounded rectangle corners, circular arc commands) are read as exact arcs; other curves (ellipses, general Béziers) are flattened within the read tolerance. |
 | `use`, `symbol`, CSS, nested transforms | Resolved by usvg. |

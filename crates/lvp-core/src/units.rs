@@ -1,16 +1,31 @@
 //! Length units. Everything internal is millimetres; units only exist at import/export.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+use serde::{Deserialize, Serialize};
+
+/// Serialised as its symbol (`mm`, `um`, `in`…), as import settings name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Unit {
+    #[serde(rename = "mm")]
     Millimetre,
+    #[serde(rename = "um")]
     Micrometre,
+    #[serde(rename = "cm")]
     Centimetre,
+    #[serde(rename = "m")]
     Metre,
+    #[serde(rename = "in")]
     Inch,
     /// Thousandth of an inch.
+    #[serde(rename = "mil")]
     Mil,
+    #[serde(rename = "ft")]
+    Foot,
     /// PostScript/PDF point, 1/72 in.
+    #[serde(rename = "pt")]
     Point,
+    /// CSS pixel, 1/96 in: an SVG user unit when the root size has none.
+    #[serde(rename = "px")]
+    Pixel,
 }
 
 impl Unit {
@@ -23,7 +38,24 @@ impl Unit {
             Unit::Metre => 1000.0,
             Unit::Inch => 25.4,
             Unit::Mil => 0.0254,
+            Unit::Foot => 304.8,
             Unit::Point => 25.4 / 72.0,
+            Unit::Pixel => 25.4 / 96.0,
+        }
+    }
+
+    /// Short symbol as people write it (`mm`, `µm`, `in`…).
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Unit::Millimetre => "mm",
+            Unit::Micrometre => "µm",
+            Unit::Centimetre => "cm",
+            Unit::Metre => "m",
+            Unit::Inch => "in",
+            Unit::Mil => "mil",
+            Unit::Foot => "ft",
+            Unit::Point => "pt",
+            Unit::Pixel => "px",
         }
     }
 
@@ -39,22 +71,24 @@ impl Unit {
     pub const fn dxf_insunits(self) -> u16 {
         match self {
             Unit::Inch => 1,
+            Unit::Foot => 2,
             Unit::Millimetre => 4,
             Unit::Centimetre => 5,
             Unit::Metre => 6,
             Unit::Mil => 9,
             Unit::Micrometre => 13,
-            // DXF has no point unit; callers convert to millimetres first.
-            Unit::Point => 0,
+            // DXF has no point or pixel unit; callers convert to millimetres first.
+            Unit::Point | Unit::Pixel => 0,
         }
     }
 
     /// Unit for a DXF `$INSUNITS` code. `Ok(None)` is "unitless" (code 0); `Err` carries an
-    /// unsupported code (feet, miles, yards, parsecs...).
+    /// unsupported code (miles, yards, parsecs...).
     pub fn from_dxf_insunits(code: i64) -> Result<Option<Unit>, i64> {
         Ok(Some(match code {
             0 => return Ok(None),
             1 => Unit::Inch,
+            2 => Unit::Foot,
             4 => Unit::Millimetre,
             5 => Unit::Centimetre,
             6 => Unit::Metre,
@@ -70,14 +104,34 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    const ALL: [Unit; 6] = [
+    const ALL: [Unit; 9] = [
         Unit::Millimetre,
         Unit::Micrometre,
         Unit::Centimetre,
         Unit::Metre,
         Unit::Inch,
         Unit::Mil,
+        Unit::Foot,
+        Unit::Point,
+        Unit::Pixel,
     ];
+
+    #[test]
+    fn dxf_codes_round_trip() {
+        for u in ALL {
+            match u.dxf_insunits() {
+                0 => assert!(matches!(u, Unit::Point | Unit::Pixel)),
+                code => assert_eq!(Unit::from_dxf_insunits(code.into()), Ok(Some(u))),
+            }
+        }
+        assert!((Unit::Foot.to_mm(1.0) - 12.0 * Unit::Inch.to_mm(1.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn units_serialise_as_symbols() {
+        assert_eq!(serde_json::to_string(&Unit::Micrometre).unwrap(), "\"um\"");
+        assert_eq!(serde_json::from_str::<Unit>("\"ft\"").unwrap(), Unit::Foot);
+    }
 
     #[test]
     fn validated_pdf_stroke_is_one_mil() {

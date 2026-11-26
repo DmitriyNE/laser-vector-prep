@@ -723,3 +723,39 @@ of three timings offered (2026-11-05), mark and jump speeds:
 
 Rejected: one travel speed for marks and jumps (says nothing about time), and marking only
 with instant jumps.
+
+## D42 — Import settings: units, placement and curve tolerance per file (2026-11-26)
+
+The owner found no way to change a DXF's units: the Sources panel showed them as text,
+amber when the file declared none (their pogo-board DXF is R14, older than `$INSUNITS`).
+Offered units, a scale factor, mirror and rotation, and a curve tolerance, the owner chose
+all four (2026-11-26), kept per file rather than as per-format defaults, plus a transform
+layer in the graph (D43).
+
+- **Per file, for the session.** Each file keeps the `ImportSettings` it was read with,
+  echoed in its summary; changing one reads the file again from the bytes the page keeps,
+  under the same name, so mappings stay. Settings are not remembered between sessions,
+  as the files are not, and never enter a profile, which describes a process, not a file.
+- **Units** override what the file declares, for the formats whose declared units can be
+  missing or wrong: DXF, Gerber (`MO`), SVG (the unit of the root size). A diagnostic
+  names both the set and the declared units. PDF, GDSII and IPC-2581 units are exact;
+  setting them warns and does nothing. The list gains feet (DXF `$INSUNITS` 2) and the CSS
+  pixel.
+- **Placement**: scale, mirror in x and y, counter-clockwise quarter turns, in that order
+  about the file's origin, applied after reading and before the range check (so a scale
+  can bring a mis-scaled file into range). All similarities, so arcs stay exact and stroke
+  widths scale by the factor. About the origin rather than the file's centre, so files
+  placed alike stay registered.
+- **Curve tolerance** is one setting for all files, collapsed under "Import settings";
+  changing it reads every file again.
+- The units select replaces the units text in place; scale, mirror and rotation open from
+  a "⋯" button and show as a summary next to the size when set. Units now read as symbols
+  (mm, µm, in, pt).
+
+The DXF reader's affine helper moved to `affine` for placement and transform layers. Its
+flattening under a non-uniform scale divided the tolerance by the geometric mean of the
+axis scales; it now divides by the largest, so an arc squashed hard in one direction keeps
+the tolerance.
+
+Alternatives offered: remembering settings by file name in the browser, and per-format
+defaults for files that declare no units.

@@ -96,24 +96,47 @@ fn cancellable<R>(epoch: u32, f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Import a file of any supported format (detected from content and name) as the
-/// cancellable computation `epoch`; returns its `SourceSummary` as JSON.
+/// Import a file of any supported format (detected from content and name) with
+/// `settings_json` (`ImportSettings`: units, placement, curve tolerance) as the cancellable
+/// computation `epoch`; returns its `SourceSummary` as JSON.
 #[wasm_bindgen]
-pub fn add_source(name: &str, bytes: &[u8], epoch: u32) -> Result<String, JsError> {
-    cancellable(epoch, || {
-        with(|p| p.add_source(name, bytes).map_err(js).and_then(|s| json(&s)))
-    })
-}
-
-#[wasm_bindgen]
-pub fn replace_source(index: usize, bytes: &[u8], epoch: u32) -> Result<String, JsError> {
+pub fn add_source(
+    name: &str,
+    bytes: &[u8],
+    settings_json: &str,
+    epoch: u32,
+) -> Result<String, JsError> {
+    let settings = import_settings(settings_json)?;
     cancellable(epoch, || {
         with(|p| {
-            p.replace_source(index, bytes)
+            p.add_source_with(name, bytes, settings)
                 .map_err(js)
                 .and_then(|s| json(&s))
         })
     })
+}
+
+/// Read source `index` again from `bytes` with `settings_json` (`ImportSettings`), under
+/// cancellable computation `epoch`; returns its `SourceSummary` as JSON.
+#[wasm_bindgen]
+pub fn replace_source(
+    index: usize,
+    bytes: &[u8],
+    settings_json: &str,
+    epoch: u32,
+) -> Result<String, JsError> {
+    let settings = import_settings(settings_json)?;
+    cancellable(epoch, || {
+        with(|p| {
+            p.replace_source_with(index, bytes, settings)
+                .map_err(js)
+                .and_then(|s| json(&s))
+        })
+    })
+}
+
+fn import_settings(json: &str) -> Result<lvp_core::source::ImportSettings, JsError> {
+    serde_json::from_str(json).map_err(|e| JsError::new(&format!("import settings: {e}")))
 }
 
 /// File extensions the app accepts, as a JSON array (for file pickers).

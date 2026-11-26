@@ -35,8 +35,9 @@ describe("lvp-wasm project API", () => {
   });
 
   it("imports the board fixture, evaluates and exports a PDF", async () => {
-    const summary = JSON.parse(wasm.add_source("board-islands.dxf", new Uint8Array(await fixture()), ++epoch)) as SourceSummary;
-    expect(summary.units).toBe("Millimetre");
+    const summary = JSON.parse(wasm.add_source("board-islands.dxf", new Uint8Array(await fixture()), "{}", ++epoch)) as SourceSummary;
+    expect(summary.units).toBe("mm");
+    expect(summary.settings).toEqual({ scale: 1, flipX: false, flipY: false, quarterTurns: 0, toleranceMm: 0.001 });
     expect(summary.layers.map((l) => l.name)).toContain("TOP_LAYER");
 
     // Coarser pitch keeps the test quick.
@@ -124,7 +125,7 @@ describe("lvp-wasm project API", () => {
   });
 
   it("rejects bad input as exceptions and keeps state", () => {
-    expect(() => wasm.add_source("x.dxf", new Uint8Array([1, 2, 3]), ++epoch)).toThrow();
+    expect(() => wasm.add_source("x.dxf", new Uint8Array([1, 2, 3]), "{}", ++epoch)).toThrow();
     const before = wasm.profile_json();
     expect(() => wasm.set_profile_json('{"schemaVersion": 99}')).toThrow(/newer/);
     expect(wasm.profile_json()).toBe(before);

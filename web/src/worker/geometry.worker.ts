@@ -31,9 +31,9 @@ function handle(req: Payload): { result: unknown; transfer: Transferable[] } {
     case "presets":
       return { result: JSON.parse(wasm.builtin_presets_json()), transfer: [] };
     case "addSource":
-      return { result: JSON.parse(wasm.add_source(req.name, req.bytes, req.epoch)), transfer: [] };
+      return { result: JSON.parse(wasm.add_source(req.name, req.bytes, JSON.stringify(req.settings), req.epoch)), transfer: [] };
     case "replaceSource":
-      return { result: JSON.parse(wasm.replace_source(req.index, req.bytes, req.epoch)), transfer: [] };
+      return { result: JSON.parse(wasm.replace_source(req.index, req.bytes, JSON.stringify(req.settings), req.epoch)), transfer: [] };
     case "acceptedExtensions":
       return { result: JSON.parse(wasm.accepted_extensions_json()), transfer: [] };
     case "removeSource":

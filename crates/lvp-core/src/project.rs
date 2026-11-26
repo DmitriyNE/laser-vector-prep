@@ -16,7 +16,9 @@ use crate::order::{self, Heatmap, Stats};
 use crate::patterns::Geometry;
 use crate::pline::{self, Pline};
 use crate::profile::{self, ProfileError};
-use crate::source::{Primitive, ReadError, ReadOptions, SourceDocument, read_any};
+use crate::source::{
+    ImportSettings, Primitive, ReadError, ReadOptions, SourceDocument, read_any, units_settable,
+};
 use crate::units::Unit;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -71,9 +73,15 @@ pub struct SourceSummary {
     pub name: String,
     pub format: SourceFormat,
     pub version: Option<String>,
-    /// Declared units; `None` means the file was unitless and `assumed_units` applied.
+    /// Units the file declares (symbol), if any.
     pub units: Option<String>,
-    pub assumed_units: String,
+    /// Units its coordinates were read in: the units set at import, else the declared ones,
+    /// else the assumption (mm; px for SVG).
+    pub units_used: Option<String>,
+    /// Whether this format's units can be set at import (DXF, Gerber, SVG).
+    pub units_settable: bool,
+    /// What the file was read with.
+    pub settings: ImportSettings,
     pub bounds_mm: Option<[f64; 4]>,
     pub layers: Vec<SourceLayerSummary>,
     pub diagnostics: Vec<DiagnosticJson>,
@@ -275,6 +283,8 @@ pub struct Project {
     pub sources: Sources,
     pub profile: Profile,
     read_options: ReadOptions,
+    /// Import settings of each source, parallel to `sources.files`.
+    imports: Vec<ImportSettings>,
     evaluator: Evaluator,
     /// The newest completed evaluation and the profile it was made from. A newer profile
     /// whose evaluation was cancelled does not replace it, so summaries, previews and
@@ -296,6 +306,7 @@ impl Project {
             sources: Sources::default(),
             profile: profile::builtin_presets().remove(0),
             read_options: ReadOptions::default(),
+            imports: Vec::new(),
             evaluator: Evaluator::new(),
             last: None,
             revision: 0,
@@ -308,15 +319,39 @@ impl Project {
 
     /// Import a file of any supported format (detected from content and name).
     pub fn add_source(&mut self, name: &str, bytes: &[u8]) -> Result<SourceSummary, ReadError> {
-        let doc = read_any(name, bytes, &self.read_options)?;
+        self.add_source_with(name, bytes, ImportSettings::default())
+    }
+
+    /// [`Project::add_source`] with import settings (units, placement, curve tolerance).
+    pub fn add_source_with(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        settings: ImportSettings,
+    ) -> Result<SourceSummary, ReadError> {
+        let doc = read_any(name, bytes, &self.options(&settings)?)?;
         let idx = self.sources.add(name, doc);
+        self.imports.push(settings);
         Ok(self.source_summary(idx).expect("just added"))
     }
 
+    /// Read a source again from `bytes`, with the settings it was read with.
     pub fn replace_source(
         &mut self,
         index: usize,
         bytes: &[u8],
+    ) -> Result<SourceSummary, ReadError> {
+        let settings = self.imports.get(index).copied().unwrap_or_default();
+        self.replace_source_with(index, bytes, settings)
+    }
+
+    /// Read a source again from `bytes` with new import settings. On an error the source
+    /// keeps its geometry and settings.
+    pub fn replace_source_with(
+        &mut self,
+        index: usize,
+        bytes: &[u8],
+        settings: ImportSettings,
     ) -> Result<SourceSummary, ReadError> {
         let name = self
             .sources
@@ -327,12 +362,28 @@ impl Project {
                 format: None,
                 message: format!("no source at index {index}"),
             })?;
-        let doc = read_any(&name, bytes, &self.read_options)?;
+        let doc = read_any(&name, bytes, &self.options(&settings)?)?;
         self.sources.replace(index, doc);
+        self.imports[index] = settings;
         Ok(self.source_summary(index).expect("exists"))
     }
 
+    fn options(&self, settings: &ImportSettings) -> Result<ReadOptions, ReadError> {
+        let opts = settings.read_options().map_err(|message| ReadError {
+            format: None,
+            message,
+        })?;
+        Ok(ReadOptions {
+            assume_units: self.read_options.assume_units,
+            max_work: self.read_options.max_work,
+            ..opts
+        })
+    }
+
     pub fn remove_source(&mut self, index: usize) {
+        if index < self.imports.len() {
+            self.imports.remove(index);
+        }
         self.sources.remove(index);
     }
 
@@ -388,13 +439,27 @@ impl Project {
                 max: crate::geom::Point::new(b[2], b[3]),
             })
             .reduce(|a, b| a.union(b));
+        let settings = self.imports.get(index).copied().unwrap_or_default();
+        let settable = units_settable(f.format);
+        let assumed = match f.format {
+            SourceFormat::Svg => Some(Unit::Pixel),
+            SourceFormat::Dxf | SourceFormat::Gerber => Some(self.read_options.assume_units),
+            _ => None,
+        };
+        let used = settings
+            .units
+            .filter(|_| settable)
+            .or(f.doc.units)
+            .or(assumed);
         Some(SourceSummary {
             index,
             name: f.name.clone(),
             format: f.format,
             version: f.doc.version.clone(),
-            units: f.doc.units.map(|u| format!("{u:?}")),
-            assumed_units: format!("{:?}", self.read_options.assume_units),
+            units: f.doc.units.map(|u| u.symbol().to_string()),
+            units_used: used.map(|u| u.symbol().to_string()),
+            units_settable: settable,
+            settings,
             bounds_mm: bbox_json(bounds),
             layers,
             diagnostics: diags(&f.doc.diagnostics),
@@ -769,11 +834,61 @@ mod tests {
     }
 
     #[test]
+    fn a_source_reads_again_with_new_import_settings() {
+        let mut p = Project::new();
+        let s = p.add_source("board-islands.dxf", &board()).unwrap();
+        let b = s.bounds_mm.unwrap();
+        let inch = ImportSettings {
+            units: Some(Unit::Inch),
+            ..ImportSettings::default()
+        };
+        let s = p.replace_source_with(0, &board(), inch).unwrap();
+        assert_eq!(s.units.as_deref(), Some("mm"));
+        assert_eq!(s.units_used.as_deref(), Some("in"));
+        assert_eq!(s.settings, inch);
+        let bi = s.bounds_mm.unwrap();
+        for k in 0..4 {
+            assert!((bi[k] - 25.4 * b[k]).abs() < 1e-9, "{bi:?} vs {b:?}");
+        }
+        // Mirrored in x and turned a quarter: (x, y) -> (-x, y) -> (-y, -x).
+        let placed = ImportSettings {
+            placement: crate::source::Placement {
+                flip_x: true,
+                quarter_turns: 1,
+                ..Default::default()
+            },
+            ..ImportSettings::default()
+        };
+        let s = p.replace_source_with(0, &board(), placed).unwrap();
+        let bp = s.bounds_mm.unwrap();
+        let want = [-b[3], -b[2], -b[1], -b[0]];
+        for k in 0..4 {
+            assert!((bp[k] - want[k]).abs() < 1e-9, "{bp:?} vs {want:?}");
+        }
+        assert!(s.diagnostics.iter().any(|d| d.code == "source.placement"));
+        // Replacing keeps the settings; a bad scale is refused and changes nothing.
+        let again = p.replace_source(0, &board()).unwrap();
+        assert_eq!(again.settings, placed);
+        let bad = ImportSettings {
+            placement: crate::source::Placement {
+                scale: 0.0,
+                ..Default::default()
+            },
+            ..ImportSettings::default()
+        };
+        assert!(p.replace_source_with(0, &board(), bad).is_err());
+        assert_eq!(p.source_summary(0).unwrap().settings, placed);
+        p.remove_source(0);
+        assert!(p.imports.is_empty());
+    }
+
+    #[test]
     fn import_evaluate_preview_export() {
         let mut p = Project::new();
         coarse(&mut p);
         let s = p.add_source("board-islands.dxf", &board()).unwrap();
-        assert_eq!(s.units.as_deref(), Some("Millimetre"));
+        assert_eq!(s.units.as_deref(), Some("mm"));
+        assert_eq!(s.units_used.as_deref(), Some("mm"));
         // Layer table declares "0" too; it is empty.
         assert_eq!(s.layers.len(), 3);
         assert!(

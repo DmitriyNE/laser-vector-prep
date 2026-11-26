@@ -238,3 +238,11 @@ Order: Gerber → optimizer → SVG → PDF → GDSII → IPC-2581 → SVG/DXF e
       0.3 s on the Altium board); keep the buffers of an unchanged revision
 - [x] Trace the current path part way: trajectory playback follows the beam in time at a
       mark and a jump speed (D41)
+
+## Import settings and transform layers (D42, D43)
+
+- [x] Per-file import settings: units for DXF, Gerber and SVG; scale, mirror and quarter
+      turns about the file's origin; one curve tolerance; read again on change
+- [ ] Transform layers: mirror, rotate, scale per axis and offset about the centre of a
+      chosen operand
+- [ ] Remember a file's import settings by name between sessions (offered, not chosen)

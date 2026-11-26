@@ -3,6 +3,17 @@
 Newest entry first. Record what was done, what broke, and what was learned; decisions
 with lasting effect go to `decisions.md`.
 
+## 2026-11-26 — Import settings
+
+The owner could not change a DXF's units (D42). Each file now has import settings: units
+for DXF, Gerber and SVG (overriding what the file declares), a placement (scale, mirror,
+quarter turns about the file's origin) and one curve tolerance for all files. The readers
+take the units where they decide them, so their diagnostics say what was set and what the
+file declares; the placement applies to every format after reading. Moving the DXF
+reader's affine code into its own module showed its flattening tolerance under a
+non-uniform scale was too loose by the ratio of the axis scales; a property test caught
+it.
+
 ## 2026-11-11 — Nightly fuzz after DEF-29
 
 DEF-29 held: the nightly runs passed from 2026-11-06 on, except on 2026-11-08, when the
